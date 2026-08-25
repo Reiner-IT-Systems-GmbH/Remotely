@@ -189,14 +189,15 @@ type SyncDelta struct {
 }
 
 type Capabilities struct {
-	Desktop       bool       `json:"desktop"`
-	Offline       bool       `json:"offline"` // desktop can queue mutations / work from local cache
-	ServerDown    bool       `json:"server_down"` // active datasource /sync or /healthz unreachable
-	VaultUnlock   bool       `json:"vault_unlock"`
-	VaultUnlocked bool       `json:"vault_unlocked"`
-	Connect       bool       `json:"connect"`
-	ActiveVPN     string     `json:"active_vpn,omitempty"`
-	LastSyncedAt  *time.Time `json:"last_synced_at,omitempty"`
+	Desktop         bool       `json:"desktop"`
+	Offline         bool       `json:"offline"` // desktop can queue mutations / work from local cache
+	ServerDown      bool       `json:"server_down"` // active datasource /sync or /healthz unreachable
+	VaultUnlock     bool       `json:"vault_unlock"`
+	VaultUnlocked   bool       `json:"vault_unlocked"`
+	SessionUnlocked bool       `json:"session_unlocked"` // datasource password held after Connect
+	Connect         bool       `json:"connect"`
+	ActiveVPN       string     `json:"active_vpn,omitempty"`
+	LastSyncedAt    *time.Time `json:"last_synced_at,omitempty"`
 }
 
 // Datasource is a desktop connection to a Remotely server.
@@ -209,4 +210,5 @@ type Datasource struct {
 	Active     bool       `json:"active"`
 	LastSync   *time.Time `json:"last_sync,omitempty"`
 	HasCatalog bool       `json:"has_catalog"`
+	Unlocked   bool       `json:"unlocked"` // session password currently held for this datasource
 }

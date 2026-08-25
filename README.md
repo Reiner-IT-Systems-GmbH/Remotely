@@ -1,13 +1,38 @@
 # Remotely Manager
 
-Open-source remote connection manager: centralized catalog + Bitwarden vault + desktop VPN/RDP/SSH/Web connect, with folder VPN inheritance and connection import.
+Self-hosted connection catalog and credential vault for people who jump between many customer sites all day.
+
+Open a folder, inherit the site VPN, launch RDP / SSH / a browser session, unlock the password locally. The catalog lives on your server. Secrets stay encrypted until the desktop unlocks them.
 
 **License:** AGPLv3
 
+## Why this exists
+
+Managed-service and internal-IT work usually means dozens of customers, each with their own VPN, jump host, and a pile of RDP/SSH entries. Commercial connection managers solve that — and then lock the catalog, the vault, and the audit trail behind a vendor.
+
+Remotely is the opposite bet: a small, self-hosted stack you can read, fork, and run yourself. No SaaS dependency. No proprietary vault format. Credentials never sit in plaintext on the server.
+
+It is not a PAM product. There is no session recording, no HTML5 RDP in the browser, and no zero-trust gateway. Native OS tools do the connecting. Remotely decides *what* to connect and *with which* tunnel and secret.
+
+## How it was built
+
+This repository was written with AI assistance (Cursor agents), guided by a human product brief and review. Treat it as an early, opinionated codebase: useful, incomplete, and meant to be inspected. Architecture decisions are recorded under [docs/adr/](docs/adr/).
+
+If you find something that looks generated and wrong, it probably is — open an issue or a merge request.
+
+## What you get
+
+- **Central catalog** — folders, connections, and folder-level VPN inheritance (a site tunnel applies to every child session unless you override it)
+- **Desktop app** — Wails client with an encrypted offline cache; connect even when the server is unreachable
+- **Vault** — Bitwarden-protocol secrets via Vaultwarden. The connection server stores an encrypted snapshot; unlock happens only in desktop RAM
+- **Launchers** — VPN (WireGuard / OpenVPN), RDP, SSH, and web sessions through the OS tools you already have
+- **Teams** — users, roles, and an audit log on the server
+- **Import** — bring an existing connection export into the catalog
+
 ## Architecture
 
-- `server/` — Central HTTP server (Go, templ/HTMX/Tailwind UI), MySQL or SQLite
-- `client/` — Wails v2 desktop app with offline SQLCipher cache, VPN/RDP/SSH/Web launchers
+- `server/` — Go HTTP server (templ / HTMX / Tailwind), MySQL or SQLite
+- `client/` — Wails v2 desktop app with offline SQLCipher cache and VPN / RDP / SSH / Web launchers
 
 Shared business logic lives in `server/pkg` and is imported by the client via `go.work`.
 
@@ -41,24 +66,24 @@ docker compose --profile mysql up --build
 
 Caddy terminates TLS on 443/80 and proxies to internal `remotely-server:8080`.
 
-Optional profiles: `vaultwarden` for local Vaultwarden.
+Optional profiles: `vaultwarden` for a local Vaultwarden instance.
 
 ## Desktop client
 
-Voraussetzung: [Wails CLI](https://wails.io/docs/gettingstarted/installation) (z. B. `brew install wails` oder `go install github.com/wailsapp/wails/v2/cmd/wails@latest`).
+Prerequisite: [Wails CLI](https://wails.io/docs/gettingstarted/installation) (for example `brew install wails` or `go install github.com/wailsapp/wails/v2/cmd/wails@latest`).
 
-Server parallel laufen lassen (`cd server && go run ./cmd/remotely-server`), dann:
+Keep the server running (`cd server && go run ./cmd/remotely-server`), then:
 
-### Dev (Hot Reload)
+### Dev (hot reload)
 
 ```bash
 cd client
 wails dev
 ```
 
-Öffnet das native Fenster (`-tags dev`). Server parallel laufen lassen.
+Opens the native window (`-tags dev`).
 
-### Release-Build
+### Release build
 
 ```bash
 cd client
@@ -66,17 +91,17 @@ wails build
 ./build/bin/remotely-desktop
 ```
 
-`go build .` allein reicht **nicht** für das Fenster — Wails braucht die Desktop-Build-Tags (`wails dev` / `wails build`).
+`go build .` alone is not enough for the window — Wails needs the desktop build tags (`wails dev` / `wails build`).
 
 On first launch, add a **datasource** (connection server URL + email/password). Multiple servers are supported; each keeps its own local catalog. Dev login on the server is `admin@localhost` / `admin`.
 
-Env (optional): `REMOTELY_SERVER_URL`, `REMOTELY_TOKEN`, `REMOTELY_LOCK_MINUTES` (z. B. `30` = Passwort nach 30 Min erneut; `0`/leer = bis App-Ende).
+Optional env: `REMOTELY_SERVER_URL`, `REMOTELY_TOKEN`, `REMOTELY_LOCK_MINUTES` (e.g. `30` = ask for the password again after 30 minutes; `0` / empty = until the app exits).
 
-Vault: Desktop holt die **verschlüsselte Kopie** per Sync vom Connection-Server und entsperrt lokal mit dem Datasource-Passwort. Vaultwarden-URL an der Datasource ist nur nötig, um die Server-Kopie online zu aktualisieren — Remotely ist kein Passwort-Manager-UI.
+Vault: the desktop fetches an **encrypted copy** from the connection server and unlocks it locally with the datasource password. A Vaultwarden URL on the datasource is only needed to refresh that server-side copy. Remotely is not a password-manager UI.
 
 ## Development
 
-Zwei Terminals (Go **1.27+**, Wails CLI installiert):
+Two terminals (Go **1.27+**, Wails CLI installed):
 
 **Terminal 1 — Server**
 
@@ -87,21 +112,22 @@ go run ./cmd/remotely-server
 # Login: admin@localhost / admin
 ```
 
-**Terminal 2 — Desktop (Wails Dev)**
+**Terminal 2 — Desktop (Wails dev)**
 
 ```bash
 cd client
 wails dev
 ```
 
-Optional vorher:
+Optionally beforehand:
 
 ```bash
 go work sync
 cd server && go test ./...
 ```
 
-Release-Build: `cd client && wails build` → `./build/bin/remotely-desktop`
+Release build: `cd client && wails build` → `./build/bin/remotely-desktop`
+
 ## Docs
 
 Architecture decision records: [docs/adr/](docs/adr/)

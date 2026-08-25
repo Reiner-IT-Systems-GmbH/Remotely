@@ -128,6 +128,7 @@ func (a *App) Router() http.Handler {
 		r.Post("/items", h.CreateItem)
 		r.Post("/items/{itemID}", h.UpdateItem)
 		r.Post("/items/{itemID}/connect", h.ConnectItem)
+		r.Post("/items/{itemID}/bitwarden-sync", h.ItemBitwardenSync)
 		r.Get("/sessions", h.ListSessions)
 		r.Get("/sessions/{sessionID}/ws", h.SessionWS)
 		r.Post("/sessions/{sessionID}/close", h.CloseSession)

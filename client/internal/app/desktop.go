@@ -105,7 +105,7 @@ func (d *DesktopApp) Capabilities() models.Capabilities {
 	d.expireSessionIfNeeded()
 	c := models.Capabilities{
 		Desktop: true, Offline: true, VaultUnlock: true, Connect: true, LastSyncedAt: d.lastSync,
-		ActiveVPN: vpn.ActiveName(),
+		ActiveVPN: vpn.ActiveName(), SessionUnlocked: d.hasSessionPassword(),
 	}
 	if d.vault != nil {
 		c.VaultUnlocked = d.vault.Unlocked()
@@ -342,11 +342,13 @@ func (d *DesktopApp) ListDatasources() ([]models.Datasource, string, error) {
 		return nil, "", err
 	}
 	out := make([]models.Datasource, 0, len(items))
+	sessionOK := d.hasSessionPassword()
 	for _, it := range items {
 		out = append(out, models.Datasource{
 			ID: it.ID, Name: it.Name, ServerURL: it.ServerURL, Email: it.Email,
 			VaultURL: it.VaultURL, Active: it.ID == active, LastSync: it.LastSync,
 			HasCatalog: fileExists(datasource.CatalogPath(it.ID)),
+			Unlocked:   it.ID == active && sessionOK,
 		})
 	}
 	return out, active, nil

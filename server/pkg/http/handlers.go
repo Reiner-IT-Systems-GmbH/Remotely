@@ -286,8 +286,17 @@ func (h *Handlers) ItemView(w http.ResponseWriter, r *http.Request) {
 	orgItems, _ := h.store.ListItemsByOrg(r.Context(), item.OrgID)
 	page := itemPage(item, folders, orgItems, h.caps())
 	page.Error = r.URL.Query().Get("error")
+	page.Notice = r.URL.Query().Get("ok")
 	page.Edit = r.URL.Query().Get("edit") == "1"
 	page.Audit = h.auditRowsForItem(r.Context(), item)
+	if item.Type == models.ItemTypeSync && page.VaultURL == "" {
+		page.VaultURL = h.activeVaultURL()
+	}
+	if item.Type == models.ItemTypeSync && page.SyncEmail == "" {
+		if claims := claimsFrom(r.Context()); claims != nil {
+			page.SyncEmail = claims.Email
+		}
+	}
 	h.renderShell(r, item.Name, "catalog", templates.RenderToString(templates.ItemDetail(page)), item.FolderID, item.ID).Render(r.Context(), w)
 }
 
@@ -564,12 +573,18 @@ func itemFromForm(r *http.Request) *models.Item {
 		if settings["url"] == "" {
 			settings["url"] = r.FormValue("host")
 		}
-	case models.ItemTypeCredential, models.ItemTypeSync:
+	case models.ItemTypeCredential:
 		if s := r.FormValue("settings_json"); s != "" {
 			var raw map[string]interface{}
 			if json.Unmarshal([]byte(s), &raw) == nil {
 				settings = raw
 			}
+		}
+	case models.ItemTypeSync:
+		settings["vault_url"] = strings.TrimSpace(r.FormValue("vault_url"))
+		settings["email"] = strings.TrimSpace(r.FormValue("email"))
+		if n := strings.TrimSpace(r.FormValue("notes")); n != "" {
+			settings["notes"] = n
 		}
 	default:
 		if port == 0 {
@@ -623,6 +638,20 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 			var web models.WebSettings
 			_ = json.Unmarshal(it.Settings, &web)
 			row.Host = web.URL
+		}
+		if row.Host == "" && it.Type == models.ItemTypeSync {
+			var sync struct {
+				VaultURL string `json:"vault_url"`
+				Email    string `json:"email"`
+			}
+			_ = json.Unmarshal(it.Settings, &sync)
+			if sync.VaultURL != "" {
+				row.Host = sync.VaultURL
+			} else if sync.Email != "" {
+				row.Host = sync.Email
+			} else {
+				row.Host = "Bitwarden Sync"
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -689,6 +718,15 @@ func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item
 		}
 		if vs, ok := raw["vault_search"].(string); ok {
 			page.VaultSearch = vs
+		}
+		if u, ok := raw["vault_url"].(string); ok {
+			page.VaultURL = u
+		}
+		if e, ok := raw["email"].(string); ok {
+			page.SyncEmail = e
+		}
+		if n, ok := raw["notes"].(string); ok {
+			page.Notes = n
 		}
 	}
 	return page
@@ -1014,7 +1052,7 @@ func (h *Handlers) vaultView(w http.ResponseWriter, r *http.Request, shared bool
 		}
 	}
 	h.renderShell(r, title, nav, templates.RenderToString(templates.VaultPage(templates.VaultPageData{
-		Unlocked: unlocked, Shared: shared, URL: vaultURL, Email: email, Hits: hits,
+		Unlocked: unlocked, SessionUnlocked: h.caps().SessionUnlocked, Shared: shared, URL: vaultURL, Email: email, Hits: hits,
 		Error: r.URL.Query().Get("error"), Notice: r.URL.Query().Get("ok"),
 		HasSnapshot: hasSnapshot, SnapshotAt: snapshotAt,
 	})), "", "").Render(r.Context(), w)
@@ -1032,28 +1070,64 @@ func (h *Handlers) VaultBitwardenSync(w http.ResponseWriter, r *http.Request) {
 	rawURL := strings.TrimSpace(r.FormValue("url"))
 	email := strings.TrimSpace(r.FormValue("email"))
 	password := r.FormValue("password")
+	returnTo := strings.TrimSpace(r.FormValue("return"))
+	if returnTo == "" {
+		returnTo = "/vault"
+	}
 	if rawURL == "" || email == "" || password == "" {
-		http.Redirect(w, r, "/vault?error="+urlQuery("Vaultwarden URL, email and password are required"), http.StatusSeeOther)
+		http.Redirect(w, r, returnTo+"?error="+urlQuery("Vaultwarden URL, email and password are required"), http.StatusSeeOther)
 		return
 	}
 	h.vault.SetBaseURL(rawURL)
 	h.persistVaultURL(rawURL)
 	if err := h.vault.Unlock(r.Context(), email, password); err != nil {
-		http.Redirect(w, r, "/vault?error="+urlQuery("Vaultwarden sync failed: "+err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, returnTo+"?error="+urlQuery("Vaultwarden sync failed: "+err.Error()), http.StatusSeeOther)
 		return
 	}
 	claims := claimsFrom(r.Context())
 	if err := h.persistUnlockedVault(r.Context(), claims); err != nil {
-		http.Redirect(w, r, "/vault?error="+urlQuery("synced locally but server push failed: "+err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, returnTo+"?error="+urlQuery("synced locally but server push failed: "+err.Error()), http.StatusSeeOther)
 		return
 	}
 	if h.vaultRemote != nil && h.vaultRemote.OnUnlock != nil {
 		h.vaultRemote.OnUnlock(email, password)
 	}
 	if claims != nil {
-		_ = h.audit.Log(r.Context(), claims.UserID, "vault.bitwarden_sync", email, "pulled encrypted vault from Vaultwarden", h.device())
+		target := email
+		if itemID := strings.TrimSpace(r.FormValue("item_id")); itemID != "" {
+			target = itemID
+		}
+		_ = h.audit.Log(r.Context(), claims.UserID, "vault.bitwarden_sync", target, "pulled encrypted vault from Vaultwarden", h.device())
 	}
-	http.Redirect(w, r, "/vault?ok="+urlQuery("Bitwarden Sync complete - personal and shared logins updated"), http.StatusSeeOther)
+	http.Redirect(w, r, returnTo+"?ok="+urlQuery("Bitwarden Sync complete - personal and shared logins updated"), http.StatusSeeOther)
+}
+
+func (h *Handlers) ItemBitwardenSync(w http.ResponseWriter, r *http.Request) {
+	itemID := chi.URLParam(r, "itemID")
+	item, err := h.store.GetItem(r.Context(), itemID)
+	if err != nil || item.Type != models.ItemTypeSync {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	var settings map[string]interface{}
+	_ = json.Unmarshal(item.Settings, &settings)
+	urlVal, _ := settings["vault_url"].(string)
+	email, _ := settings["email"].(string)
+	if v := strings.TrimSpace(r.FormValue("url")); v != "" {
+		urlVal = v
+	}
+	if v := strings.TrimSpace(r.FormValue("email")); v != "" {
+		email = v
+	}
+	r.Form.Set("url", urlVal)
+	r.Form.Set("email", email)
+	r.Form.Set("return", "/items/"+itemID)
+	r.Form.Set("item_id", itemID)
+	h.VaultBitwardenSync(w, r)
 }
 
 func (h *Handlers) activeVaultURL() string {
