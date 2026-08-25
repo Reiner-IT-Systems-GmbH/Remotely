@@ -1,0 +1,24 @@
+/* Remotely dark ops-console overrides */
+[x-cloak] { display: none !important; }
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0.01em;
+}
+aside svg { display: inline-block; vertical-align: middle; }
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(63 63 70) transparent;
+}
+.sidebar-scroll::-webkit-scrollbar { width: 6px; }
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgb(63 63 70);
+  border-radius: 999px;
+}
+.sidebar { box-shadow: inset -1px 0 0 rgb(39 39 42 / 0.6); }
+
+/* Vault nav highlight — driven by body[data-nav] so Shared/Private switch always updates */
+body[data-nav="vault-shared"] .nav-vault-shared,
+body[data-nav="vault"] .nav-vault {
+  background: rgb(39 39 42);
+  color: rgb(52 211 153);
+}

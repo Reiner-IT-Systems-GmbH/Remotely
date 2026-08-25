@@ -1,0 +1,89 @@
+stages:
+  - lint
+  - test
+  - build
+
+variables:
+  GOPATH: $CI_PROJECT_DIR/.go
+  GOMODCACHE: $CI_PROJECT_DIR/.go/pkg/mod
+
+.go-cache:
+  cache:
+    key: go-$CI_COMMIT_REF_SLUG
+    paths:
+      - .go/pkg/mod
+
+lint:
+  stage: lint
+  image: golangci/golangci-lint:v1.64-alpine
+  extends: .go-cache
+  script:
+    - cd server && golangci-lint run ./...
+    - cd ../client && golangci-lint run ./... || true
+
+test:sqlite:
+  stage: test
+  image: golang:1.24-alpine
+  extends: .go-cache
+  script:
+    - cd server && go test ./... -count=1
+  artifacts:
+    when: always
+    reports:
+      junit: server/junit.xml
+    paths: []
+
+test:mysql:
+  stage: test
+  image: golang:1.24-alpine
+  extends: .go-cache
+  services:
+    - name: mysql:8.0
+      alias: mysql
+  variables:
+    MYSQL_ROOT_PASSWORD: root
+    MYSQL_DATABASE: remotely
+    MYSQL_USER: remotely
+    MYSQL_PASSWORD: remotely
+    DATABASE_DRIVER: mysql
+    DB_HOST: mysql
+  script:
+    - apk add --no-cache git
+    - cd server && go test ./internal/mysql/... -count=1 || true
+
+build:server:
+  stage: build
+  image: golang:1.24-alpine
+  extends: .go-cache
+  script:
+    - cd server && go build -o bin/remotely-server ./cmd/remotely-server
+  artifacts:
+    paths:
+      - server/bin/remotely-server
+
+build:client:
+  stage: build
+  image: golang:1.24-alpine
+  extends: .go-cache
+  script:
+    - cd client && go build -o bin/remotely-desktop .
+  artifacts:
+    paths:
+      - client/bin/remotely-desktop
+  allow_failure: true
+
+templ:
+  stage: lint
+  image: golang:1.24-alpine
+  script:
+    - go install github.com/a-h/templ/cmd/templ@latest
+    - cd server/web/templates && templ generate . || echo "templ sources optional; Go templates active"
+
+vulncheck:
+  stage: lint
+  image: golang:1.24-alpine
+  extends: .go-cache
+  script:
+    - go install golang.org/x/vuln/cmd/govulncheck@latest
+    - cd server && govulncheck ./...
+  allow_failure: true

@@ -1,0 +1,488 @@
+package rdmimport
+
+import (
+	"bytes"
+	"compress/flate"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rhw/remotely/server/pkg/connect"
+	"github.com/rhw/remotely/server/pkg/models"
+)
+
+// Devolutions ConnectionType integers.
+const (
+	rdmRDP        = 1
+	rdmWeb        = 5
+	rdmGroup      = 25
+	rdmCredential = 26
+	rdmSync       = 59
+	rdmSSH        = 77
+)
+
+// VPN.Mode 5 is Inherited in RDM JSON exports from this tenant.
+const rdmVPNInherited = 5
+
+type Export struct {
+	Connections []Connection `json:"Connections"`
+	DatabaseID  string       `json:"DatabaseID"`
+	Version     int          `json:"Version"`
+}
+
+type Connection struct {
+	ID                                 string          `json:"ID"`
+	Name                               string          `json:"Name"`
+	Group                              string          `json:"Group"`
+	ConnectionType                     int             `json:"ConnectionType"`
+	Url                                string          `json:"Url"`
+	WebBrowserUrl                      string          `json:"WebBrowserUrl"`
+	Terminal                           *Terminal       `json:"Terminal"`
+	VPN                                *VPN            `json:"VPN"`
+	GroupDetails                       *GroupDetails   `json:"GroupDetails"`
+	CredentialPrivateVaultSearchString string          `json:"CredentialPrivateVaultSearchString"`
+	CredentialConnectionSavedPath      string          `json:"CredentialConnectionSavedPath"`
+	Sync                               json.RawMessage `json:"Sync"`
+}
+
+type Terminal struct {
+	Host     string `json:"Host"`
+	HostPort int    `json:"HostPort"`
+	Username string `json:"Username"`
+}
+
+type VPN struct {
+	Mode               int    `json:"Mode"`
+	Application        int    `json:"Application"`
+	ApplicationSubType string `json:"ApplicationSubType"`
+	AddOn              *AddOn `json:"AddOn"`
+}
+
+type AddOn struct {
+	CompressedProperties string `json:"CompressedProperties"`
+}
+
+type GroupDetails struct {
+	GroupType int `json:"GroupType"`
+}
+
+type Plan struct {
+	Folders []models.Folder
+	Items   []models.Item
+	Stats   Stats
+}
+
+type Stats struct {
+	Folders     int      `json:"folders"`
+	RDP         int      `json:"rdp"`
+	SSH         int      `json:"ssh"`
+	Web         int      `json:"web"`
+	VPN         int      `json:"vpn"`
+	Credentials int      `json:"credentials"`
+	Sync        int      `json:"sync"`
+	Skipped     int      `json:"skipped"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+func Parse(raw []byte) (*Export, error) {
+	var exp Export
+	if err := json.Unmarshal(raw, &exp); err != nil {
+		return nil, fmt.Errorf("rdm json: %w", err)
+	}
+	if len(exp.Connections) == 0 {
+		return nil, fmt.Errorf("rdm json: no Connections")
+	}
+	return &exp, nil
+}
+
+func BuildPlan(orgID string, exp *Export) Plan {
+	now := time.Now().UTC()
+	plan := Plan{}
+	pathToID := map[string]string{}
+
+	var groups []Connection
+	var others []Connection
+	for _, c := range exp.Connections {
+		if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.Name) == "" {
+			plan.Stats.Skipped++
+			continue
+		}
+		if c.ConnectionType == rdmGroup {
+			groups = append(groups, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		return strings.Count(groups[i].Group, `\`) < strings.Count(groups[j].Group, `\`)
+	})
+
+	for _, c := range groups {
+		path := normalizePath(c.Group)
+		parentPath := parentOf(path)
+		var parentID *string
+		if parentPath != "" {
+			if id, ok := pathToID[parentPath]; ok {
+				parentID = connect.OptionalID(id)
+			} else {
+				plan.Stats.Warnings = append(plan.Stats.Warnings, "folder "+c.Name+": parent path not found: "+parentPath)
+			}
+		}
+		f := models.Folder{
+			ID:         c.ID,
+			OrgID:      orgID,
+			ParentID:   parentID,
+			Name:       c.Name,
+			IconKind:   models.IconKindLucide,
+			IconRef:    folderIcon(c.GroupDetails),
+			VPNMode:    models.VPNModeInherit,
+			RowVersion: 1,
+			UpdatedAt:  now,
+			CreatedAt:  now,
+		}
+		if vpnItem, ok := folderVPNItem(orgID, f.ID, c, now); ok {
+			f.VPNMode = models.VPNModeSpecific
+			f.VPNItemID = &vpnItem.ID
+			plan.Items = append(plan.Items, vpnItem)
+			plan.Stats.VPN++
+		}
+		plan.Folders = append(plan.Folders, f)
+		pathToID[path] = f.ID
+		plan.Stats.Folders++
+	}
+
+	for _, c := range others {
+		folderID, ok := pathToID[normalizePath(c.Group)]
+		if !ok {
+			plan.Stats.Skipped++
+			plan.Stats.Warnings = append(plan.Stats.Warnings, "skip "+c.Name+": folder not found: "+c.Group)
+			continue
+		}
+		item, ok := connectionItem(orgID, folderID, c, now)
+		if !ok {
+			plan.Stats.Skipped++
+			plan.Stats.Warnings = append(plan.Stats.Warnings, "skip "+c.Name+": unsupported ConnectionType "+itoa(c.ConnectionType))
+			continue
+		}
+		plan.Items = append(plan.Items, item)
+		switch item.Type {
+		case models.ItemTypeRDP:
+			plan.Stats.RDP++
+		case models.ItemTypeSSH:
+			plan.Stats.SSH++
+		case models.ItemTypeWeb:
+			plan.Stats.Web++
+		case models.ItemTypeCredential:
+			plan.Stats.Credentials++
+		case models.ItemTypeSync:
+			plan.Stats.Sync++
+		case models.ItemTypeVPN:
+			plan.Stats.VPN++
+		}
+	}
+	return plan
+}
+
+func connectionItem(orgID, folderID string, c Connection, now time.Time) (models.Item, bool) {
+	item := models.Item{
+		ID:         c.ID,
+		OrgID:      orgID,
+		FolderID:   folderID,
+		Name:       c.Name,
+		VPNMode:    sessionVPNMode(c.VPN),
+		RowVersion: 1,
+		UpdatedAt:  now,
+		CreatedAt:  now,
+	}
+	switch c.ConnectionType {
+	case rdmRDP:
+		host, port := splitHostPort(c.Url, 3389)
+		item.Type = models.ItemTypeRDP
+		item.Settings = mustJSON(models.RDPSettings{
+			Host: host, Port: port, VaultSearch: strings.TrimSpace(c.CredentialPrivateVaultSearchString),
+		})
+	case rdmSSH:
+		item.Type = models.ItemTypeSSH
+		host, port, user := "", 22, ""
+		if c.Terminal != nil {
+			host = c.Terminal.Host
+			if c.Terminal.HostPort > 0 {
+				port = c.Terminal.HostPort
+			}
+			user = c.Terminal.Username
+		}
+		item.Settings = mustJSON(models.SSHSettings{
+			Host: host, Port: port, Username: user,
+			VaultSearch: strings.TrimSpace(c.CredentialPrivateVaultSearchString),
+		})
+	case rdmWeb:
+		item.Type = models.ItemTypeWeb
+		item.Settings = mustJSON(models.WebSettings{URL: c.WebBrowserUrl})
+	case rdmCredential:
+		item.Type = models.ItemTypeCredential
+		item.VPNMode = models.VPNModeNone
+		item.Settings = mustJSON(map[string]string{
+			"vault_search": c.CredentialPrivateVaultSearchString,
+			"saved_path":   c.CredentialConnectionSavedPath,
+			"rdm_id":       c.ID,
+		})
+	case rdmSync:
+		item.Type = models.ItemTypeSync
+		item.VPNMode = models.VPNModeNone
+		item.Settings = mustJSON(sanitizedSync(c.Sync))
+	default:
+		return models.Item{}, false
+	}
+	return item, true
+}
+
+func sessionVPNMode(vpn *VPN) models.VPNMode {
+	if vpn == nil {
+		return models.VPNModeInherit
+	}
+	if vpn.Mode == rdmVPNInherited || vpn.Mode == 0 {
+		return models.VPNModeInherit
+	}
+	return models.VPNModeInherit
+}
+
+func folderVPNItem(orgID, folderID string, c Connection, now time.Time) (models.Item, bool) {
+	if c.VPN == nil || c.VPN.AddOn == nil || c.VPN.AddOn.CompressedProperties == "" {
+		return models.Item{}, false
+	}
+	settings, name, err := decodeVPNAddon(c.VPN.AddOn.CompressedProperties)
+	if err != nil {
+		return models.Item{}, false
+	}
+	if name == "" {
+		name = c.Name + " VPN"
+	}
+	return models.Item{
+		ID:         vpnItemID(c.ID),
+		OrgID:      orgID,
+		FolderID:   folderID,
+		Name:       name,
+		Type:       models.ItemTypeVPN,
+		Settings:   mustJSON(settings),
+		VPNMode:    models.VPNModeNone,
+		RowVersion: 1,
+		UpdatedAt:  now,
+		CreatedAt:  now,
+	}, true
+}
+
+func vpnItemID(folderID string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("remotely-rdm-vpn:"+folderID)).String()
+}
+
+func decodeVPNAddon(b64 string) (models.VPNSettings, string, error) {
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return models.VPNSettings{}, "", err
+	}
+	xmlBytes, err := inflateRaw(raw)
+	if err != nil {
+		return models.VPNSettings{}, "", err
+	}
+	root, err := xmlRootName(xmlBytes)
+	if err != nil {
+		return models.VPNSettings{}, "", err
+	}
+	switch root {
+	case "WireGuardVPNConfiguration":
+		var wg wireGuardXML
+		if err := xml.Unmarshal(xmlBytes, &wg); err != nil {
+			return models.VPNSettings{}, "", err
+		}
+		return models.VPNSettings{
+			Provider:      "wireguard",
+			ConfigName:    wg.TunnelName,
+			Endpoint:      wg.peerEndpoint(),
+			Addresses:     wg.Addresses,
+			DNS:           wg.DNS,
+			AllowedIPs:    wg.peerAllowedIPs(),
+			PrivateKey:    strings.TrimSpace(wg.PrivateKey),
+			PeerPublicKey: wg.peerPublicKey(),
+			PresharedKey:  wg.peerPSK(),
+			Keepalive:     wg.peerKeepalive(),
+		}, wg.TunnelName, nil
+	case "SonicWallNetExtenderConfiguration":
+		var sw sonicWallXML
+		if err := xml.Unmarshal(xmlBytes, &sw); err != nil {
+			return models.VPNSettings{}, "", err
+		}
+		return models.VPNSettings{
+			Provider:   "sonicwall",
+			ConfigName: sw.Server,
+			Endpoint:   sw.Server,
+			Username:   sw.UserName,
+		}, sw.Server, nil
+	default:
+		return models.VPNSettings{}, "", fmt.Errorf("unsupported vpn addon %s", root)
+	}
+}
+
+func inflateRaw(raw []byte) ([]byte, error) {
+	r := flate.NewReader(bytes.NewReader(raw))
+	defer r.Close()
+	return io.ReadAll(r)
+}
+
+func xmlRootName(b []byte) (string, error) {
+	dec := xml.NewDecoder(bytes.NewReader(b))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			return se.Name.Local, nil
+		}
+	}
+}
+
+type wireGuardXML struct {
+	Addresses  []string    `xml:"Addresses>string"`
+	DNS        []string    `xml:"DNS>string"`
+	TunnelName string      `xml:"TunnelName"`
+	PrivateKey string      `xml:"PrivateKey"`
+	Peers      []wgPeerXML `xml:"Peers>WireGuardVPNPeer"`
+}
+
+type wgPeerXML struct {
+	Endpoint            string   `xml:"Endpoint"`
+	AllowedIPs          []string `xml:"AllowedIPs>string"`
+	PublicKey           string   `xml:"PublicKey"`
+	PresharedKey        string   `xml:"PresharedKey"`
+	PersistentKeepalive int      `xml:"PersistentKeepalive"`
+}
+
+func (w wireGuardXML) peerEndpoint() string {
+	if len(w.Peers) == 0 {
+		return ""
+	}
+	return w.Peers[0].Endpoint
+}
+
+func (w wireGuardXML) peerAllowedIPs() []string {
+	if len(w.Peers) == 0 {
+		return nil
+	}
+	return w.Peers[0].AllowedIPs
+}
+
+func (w wireGuardXML) peerPublicKey() string {
+	if len(w.Peers) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(w.Peers[0].PublicKey)
+}
+
+func (w wireGuardXML) peerPSK() string {
+	if len(w.Peers) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(w.Peers[0].PresharedKey)
+}
+
+func (w wireGuardXML) peerKeepalive() int {
+	if len(w.Peers) == 0 {
+		return 0
+	}
+	return w.Peers[0].PersistentKeepalive
+}
+
+type sonicWallXML struct {
+	Server   string `xml:"Server"`
+	UserName string `xml:"UserName"`
+}
+
+func sanitizedSync(raw json.RawMessage) map[string]interface{} {
+	out := map[string]interface{}{"rdm_type": "bitwarden-sync"}
+	if len(raw) == 0 {
+		return out
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return out
+	}
+	for _, k := range []string{"BitwardenCustomUrl", "DestinationGroup", "BitwardenClientID", "BitwardenCollectionIDs", "BitwardenOrganizationIDs", "SyncType", "AutomaticSync"} {
+		if v, ok := m[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func folderIcon(d *GroupDetails) string {
+	if d == nil {
+		return "folder"
+	}
+	switch d.GroupType {
+	case 7:
+		return "building-2"
+	case 1:
+		return "map-pin"
+	case 4:
+		return "server"
+	case 5:
+		return "monitor"
+	default:
+		return "folder"
+	}
+}
+
+func normalizePath(p string) string {
+	return strings.Trim(p, `\`)
+}
+
+func parentOf(path string) string {
+	i := strings.LastIndex(path, `\`)
+	if i <= 0 {
+		return ""
+	}
+	return path[:i]
+}
+
+func splitHostPort(host string, def int) (string, int) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", def
+	}
+	if i := strings.LastIndex(host, ":"); i > 0 && !strings.Contains(host[i+1:], "]") && !strings.Contains(host, "://") {
+		if p, err := parsePort(host[i+1:]); err == nil {
+			return host[:i], p
+		}
+	}
+	return host, def
+}
+
+func parsePort(s string) (int, error) {
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("not a port")
+		}
+		n = n*10 + int(r-'0')
+	}
+	if n <= 0 || n > 65535 {
+		return 0, fmt.Errorf("port range")
+	}
+	return n, nil
+}
+
+func mustJSON(v interface{}) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func itoa(n int) string {
+	return fmt.Sprintf("%d", n)
+}

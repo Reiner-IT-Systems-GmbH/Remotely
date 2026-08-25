@@ -1,0 +1,103 @@
+package sqlstore_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/rhw/remotely/server/pkg/models"
+	"github.com/rhw/remotely/server/pkg/sqlstore"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func TestEnsureDevAdmin(t *testing.T) {
+	dir := t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.Email != "admin@localhost" {
+		t.Fatalf("unexpected email %s", user.Email)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("admin")); err != nil {
+		t.Fatal("password hash mismatch")
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal("expected default org")
+	}
+
+	folders, err := st.ListFolders(context.Background(), orgs[0].ID)
+	if err != nil || len(folders) == 0 {
+		t.Fatal("expected root folder")
+	}
+	root := folders[0]
+	if root.VPNMode != "inherit" {
+		t.Fatalf("new folder vpn_mode = %q", root.VPNMode)
+	}
+	if _, err := st.ListItemsByOrg(context.Background(), orgs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	vpnID := "vpn-1"
+	now := user.CreatedAt
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: vpnID, OrgID: orgs[0].ID, FolderID: root.ID, Name: "Site VPN",
+		Type: models.ItemTypeVPN, Settings: []byte(`{"provider":"wireguard","config_name":"site"}`),
+		VPNMode: models.VPNModeNone, RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root.VPNMode = models.VPNModeSpecific
+	root.VPNItemID = &vpnID
+	if err := st.UpdateFolder(context.Background(), &root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetFolder(context.Background(), root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.VPNMode != models.VPNModeSpecific || got.VPNItemID == nil || *got.VPNItemID != vpnID {
+		t.Fatalf("folder VPN not persisted: %+v", got)
+	}
+}
+
+func TestUserVaultSnapshotRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := st.GetUserVault(context.Background(), user.ID)
+	if err != nil || missing != nil {
+		t.Fatalf("expected empty vault, got %+v %v", missing, err)
+	}
+	in := &models.VaultSnapshot{
+		UserID: user.ID, Email: user.Email, ProtectedKey: "2.wrapped",
+		Ciphers: []byte(`[{"Id":"c1"}]`), Kdf: 0, KdfIterations: 600000, Salt: "c2FsdA==",
+	}
+	if err := st.PutUserVault(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetUserVault(context.Background(), user.ID)
+	if err != nil || got == nil {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got.ProtectedKey != "2.wrapped" || string(got.Ciphers) != `[{"Id":"c1"}]` || got.KdfIterations != 600000 {
+		t.Fatalf("round-trip: %+v", got)
+	}
+	if got.UpdatedAt.IsZero() {
+		t.Fatal("expected updated_at")
+	}
+}

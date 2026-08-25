@@ -1,0 +1,74 @@
+package store
+
+import (
+	"context"
+
+	"github.com/rhw/remotely/server/pkg/models"
+)
+
+// ApplySyncDelta writes a server catalog snapshot into a desktop cache store.
+func ApplySyncDelta(ctx context.Context, st Store, delta *models.SyncDelta) error {
+	if delta == nil {
+		return nil
+	}
+	for i := range delta.Organizations {
+		org := delta.Organizations[i]
+		if err := st.ReplaceOrganization(ctx, &org); err != nil {
+			return err
+		}
+	}
+	for i := range delta.Groups {
+		g := delta.Groups[i]
+		if err := st.ReplaceGroup(ctx, &g); err != nil {
+			return err
+		}
+	}
+	for _, folder := range orderFolders(delta.Folders) {
+		f := folder
+		if err := st.ReplaceFolder(ctx, &f); err != nil {
+			return err
+		}
+	}
+	for i := range delta.Items {
+		item := delta.Items[i]
+		if err := st.ReplaceItem(ctx, &item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func orderFolders(in []models.Folder) []models.Folder {
+	ids := make(map[string]struct{}, len(in))
+	for _, f := range in {
+		ids[f.ID] = struct{}{}
+	}
+	remaining := append([]models.Folder(nil), in...)
+	out := make([]models.Folder, 0, len(in))
+	placed := make(map[string]struct{})
+	for len(remaining) > 0 {
+		var next []models.Folder
+		progress := false
+		for _, f := range remaining {
+			ready := f.ParentID == nil
+			if !ready {
+				_, inDelta := ids[*f.ParentID]
+				_, parentPlaced := placed[*f.ParentID]
+				ready = !inDelta || parentPlaced
+			}
+			if ready {
+				out = append(out, f)
+				placed[f.ID] = struct{}{}
+				progress = true
+				continue
+			}
+			next = append(next, f)
+		}
+		if !progress {
+			out = append(out, remaining...)
+			break
+		}
+		remaining = next
+	}
+	return out
+}

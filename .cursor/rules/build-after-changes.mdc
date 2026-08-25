@@ -1,0 +1,17 @@
+---
+description: Nach Code-Änderungen Client und Server bauen
+alwaysApply: true
+---
+
+# Build after changes
+
+Nach jeder inhaltlichen Code-Änderung in diesem Repo **Client und Server bauen**, bevor die Aufgabe als fertig gilt.
+
+```bash
+cd server && go build ./cmd/remotely-server && go test ./...
+cd ../client && go test ./... && go build -o bin/remotely-desktop .
+```
+
+- Beide Builds müssen durchlaufen. Schlägt einer fehl, fixen und erneut bauen.
+- Nur Docs/Rules ohne Go-Änderung: Builds überspringen.
+- Shared-Pakete unter `server/pkg` gelten als Server-**und** Client-Änderung.

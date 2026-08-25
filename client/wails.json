@@ -1,0 +1,29 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Remotely",
+  "outputfilename": "remotely-desktop",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "RHW",
+    "email": ""
+  },
+  "info": {
+    "companyName": "RHW",
+    "productName": "Remotely Manager",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright 2026 RHW",
+    "comments": "Remote connection manager desktop client"
+  },
+  "debounceMS": 100,
+  "devServer": "",
+  "appargs": "",
+  "runNonNativeBuildHooks": false,
+  "preBuildHooks": {},
+  "postBuildHooks": {},
+  "nsisType": "multiple",
+  "obfuscated": false,
+  "garbleargs": ""
+}
