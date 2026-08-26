@@ -245,18 +245,46 @@ func (h *Handlers) enqueueImport(ctx context.Context, plan rdmimport.Plan) {
 	if !h.caps().Offline {
 		return
 	}
-	now := time.Now().UTC()
+	inPlan := map[string]struct{}{}
 	for i := range plan.Folders {
+		inPlan[plan.Folders[i].ID] = struct{}{}
+	}
+	now := time.Now().UTC()
+	seq := 0
+	enqueue := func(op, itemID string, payload []byte) {
+		seq++
 		_ = h.store.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: plan.Folders[i].ID, Operation: "folder.upsert",
-			Payload: mustJSON(plan.Folders[i]), CreatedAt: now,
+			ID: uuid.NewString(), ItemID: itemID, Operation: op, Payload: payload,
+			CreatedAt: now.Add(time.Duration(seq) * time.Millisecond),
 		})
 	}
+	addMissingFolder := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := inPlan[id]; ok {
+			return
+		}
+		parent, err := h.store.GetFolder(ctx, id)
+		if err != nil {
+			return
+		}
+		enqueue("folder.upsert", parent.ID, mustJSON(parent))
+		inPlan[parent.ID] = struct{}{}
+	}
+	for i := range plan.Folders {
+		if plan.Folders[i].ParentID != nil {
+			addMissingFolder(*plan.Folders[i].ParentID)
+		}
+	}
 	for i := range plan.Items {
-		_ = h.store.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: plan.Items[i].ID, Operation: "item.upsert",
-			Payload: mustJSON(plan.Items[i]), CreatedAt: now,
-		})
+		addMissingFolder(plan.Items[i].FolderID)
+	}
+	for _, f := range store.OrderFolders(plan.Folders) {
+		enqueue("folder.upsert", f.ID, mustJSON(f))
+	}
+	for i := range plan.Items {
+		enqueue("item.upsert", plan.Items[i].ID, mustJSON(plan.Items[i]))
 	}
 }
 
@@ -418,17 +446,16 @@ func (h *Handlers) CreateItem(w http.ResponseWriter, r *http.Request) {
 	item.UpdatedAt = now
 	item.CreatedAt = now
 	claims := claimsFrom(r.Context())
+	if err := h.store.CreateItem(r.Context(), item); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
 	if h.caps().Offline {
 		entry := &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: item.ID, Operation: "create",
+			ID: uuid.NewString(), ItemID: item.ID, Operation: "item.upsert",
 			Payload: mustJSON(item), CreatedAt: now,
 		}
 		_ = h.store.EnqueueItemOutbox(r.Context(), entry)
-	} else {
-		if err := h.store.CreateItem(r.Context(), item); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
 	}
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.create", item.ID, item.Name, "")
 	http.Redirect(w, r, "/folders/"+item.FolderID, http.StatusSeeOther)
@@ -455,6 +482,9 @@ func (h *Handlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 	next.CreatedAt = existing.CreatedAt
 	if existing.Type == models.ItemTypeVPN && next.Type == models.ItemTypeVPN {
 		next.Settings = mergeVPNSecrets(existing.Settings, next.Settings)
+	}
+	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH {
+		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
 	if (existing.Type == models.ItemTypeCredential || existing.Type == models.ItemTypeSync) && string(next.Settings) == "{}" {
 		next.Type = existing.Type
@@ -608,6 +638,7 @@ func itemFromForm(r *http.Request) *models.Item {
 		port, _ = strconv.Atoi(p)
 	}
 	settings := map[string]interface{}{}
+	var credCipher *string
 	switch typ {
 	case models.ItemTypeVPN:
 		settings["provider"] = r.FormValue("provider")
@@ -640,12 +671,12 @@ func itemFromForm(r *http.Request) *models.Item {
 		}
 		settings["host"] = r.FormValue("host")
 		settings["port"] = port
-		if u := r.FormValue("username"); u != "" {
-			settings["username"] = u
-		}
+		credCipher = applyCredentialForm(r, settings)
 	}
-	if vs := strings.TrimSpace(r.FormValue("vault_search")); vs != "" {
-		settings["vault_search"] = vs
+	if typ != models.ItemTypeRDP && typ != models.ItemTypeSSH {
+		if vs := strings.TrimSpace(r.FormValue("vault_search")); vs != "" {
+			settings["vault_search"] = vs
+		}
 	}
 	settingsJSON, _ := json.Marshal(settings)
 	item := &models.Item{
@@ -656,13 +687,52 @@ func itemFromForm(r *http.Request) *models.Item {
 		Settings: settingsJSON,
 		VPNMode:  connect.NormalizeVPNMode(r.FormValue("vpn_mode"), models.VPNModeInherit),
 	}
-	if cid := r.FormValue("credential_cipher_id"); cid != "" {
+	if typ == models.ItemTypeRDP || typ == models.ItemTypeSSH {
+		item.CredentialCipherID = credCipher
+	} else if cid := strings.TrimSpace(r.FormValue("credential_cipher_id")); cid != "" {
 		item.CredentialCipherID = &cid
 	}
 	if item.VPNMode == models.VPNModeSpecific {
 		item.VPNItemID = connect.OptionalID(r.FormValue("vpn_item_id"))
 	}
 	return item
+}
+
+func applyCredentialForm(r *http.Request, settings map[string]interface{}) *string {
+	mode := strings.ToLower(strings.TrimSpace(r.FormValue("credential_mode")))
+	cid := strings.TrimSpace(r.FormValue("credential_cipher_id"))
+	vs := strings.TrimSpace(r.FormValue("vault_search"))
+	user := strings.TrimSpace(r.FormValue("username"))
+	if mode != vault.CredModeLinked && mode != vault.CredModeStatic && mode != vault.CredModeSearch {
+		var ptr *string
+		if cid != "" {
+			ptr = &cid
+		}
+		probe, _ := json.Marshal(map[string]string{"username": user, "vault_search": vs})
+		mode = vault.InferCredentialMode(probe, ptr)
+	}
+	settings["credential_mode"] = mode
+	switch mode {
+	case vault.CredModeStatic:
+		settings["username"] = user
+		if p := r.FormValue("password"); p != "" {
+			settings["password"] = p
+		}
+		return nil
+	case vault.CredModeLinked:
+		if vs != "" {
+			settings["vault_search"] = vs
+		}
+		if cid == "" {
+			return nil
+		}
+		return &cid
+	default:
+		if vs != "" {
+			settings["vault_search"] = vs
+		}
+		return nil
+	}
 }
 
 func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems []models.Item, caps models.Capabilities, routePrefix string) templates.FolderPage {
@@ -775,7 +845,11 @@ func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item
 		if n, ok := raw["notes"].(string); ok {
 			page.Notes = n
 		}
+		if p, ok := raw["password"].(string); ok && strings.TrimSpace(p) != "" {
+			page.HasPassword = true
+		}
 	}
+	page.CredMode = vault.InferCredentialMode(item.Settings, item.CredentialCipherID)
 	return page
 }
 
@@ -975,6 +1049,9 @@ func (h *Handlers) SyncDelta(w http.ResponseWriter, r *http.Request) {
 			since, _ = time.Parse(time.RFC3339, sinceStr)
 		}
 	}
+	if claims := claimsFrom(r.Context()); claims != nil {
+		_, _ = h.ensurePrivateRoot(r.Context(), claims.UserID)
+	}
 	delta, err := h.sync.Delta(r.Context(), since)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
@@ -1017,6 +1094,9 @@ func (h *Handlers) SyncPush(w http.ResponseWriter, r *http.Request) {
 	if err := h.sync.PushOutbox(r.Context(), entries); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	if claims := claimsFrom(r.Context()); claims != nil {
+		_, _ = h.ensurePrivateRoot(r.Context(), claims.UserID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1092,6 +1172,9 @@ func (h *Handlers) VaultSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "vault unlock only on desktop", 403)
 		return
 	}
+	if h.vaultRemote != nil && h.vaultRemote.EnsureUnlocked != nil {
+		h.vaultRemote.EnsureUnlocked(r.Context())
+	}
 	if h.vault == nil || !h.vault.Unlocked() {
 		templates.VaultSearchResults(nil, false).Render(r.Context(), w)
 		return
@@ -1100,10 +1183,7 @@ func (h *Handlers) VaultSearch(w http.ResponseWriter, r *http.Request) {
 	if q == "" {
 		q = r.URL.Query().Get("vault_search")
 	}
-	hits := h.vault.SearchShared(q)
-	if catalogSearchIsPrivate(r) {
-		hits = h.vault.SearchPersonal(q)
-	}
+	hits := h.vault.SearchAll(q)
 	templates.VaultSearchResults(hits, true).Render(r.Context(), w)
 }
 
@@ -1409,6 +1489,22 @@ func (h *Handlers) persistVaultURL(raw string) {
 
 func mustJSON(v interface{}) json.RawMessage {
 	b, _ := json.Marshal(v)
+	return b
+}
+
+func mergeItemSecrets(oldSettings, nextSettings json.RawMessage) json.RawMessage {
+	var oldM, nextM map[string]interface{}
+	_ = json.Unmarshal(oldSettings, &oldM)
+	_ = json.Unmarshal(nextSettings, &nextM)
+	if nextM == nil {
+		nextM = map[string]interface{}{}
+	}
+	if _, ok := nextM["password"]; !ok && oldM != nil {
+		if v, ok := oldM["password"]; ok {
+			nextM["password"] = v
+		}
+	}
+	b, _ := json.Marshal(nextM)
 	return b
 }
 

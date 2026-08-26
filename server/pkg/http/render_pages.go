@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/rhw/remotely/server/pkg/models"
+	"github.com/rhw/remotely/server/pkg/vault"
 	"github.com/rhw/remotely/server/web/templates"
 )
 
@@ -24,6 +25,9 @@ func (h *Handlers) renderFolderPage(w http.ResponseWriter, r *http.Request, fold
 	items, _ := h.store.ListItems(r.Context(), folder.ID)
 	items = itemsInScope(items, private)
 	page := folderPage(folder, folders, items, orgItems, h.caps(), routePrefix)
+	page.Edit = r.URL.Query().Get("edit") == "1"
+	page.Error = r.URL.Query().Get("error")
+	page.Notice = r.URL.Query().Get("ok")
 	title := folder.Name
 	if isCatalogRootFolder(folder) {
 		title = ""
@@ -50,6 +54,15 @@ func (h *Handlers) renderItemPage(w http.ResponseWriter, r *http.Request, item *
 	page.Notice = r.URL.Query().Get("ok")
 	page.Edit = r.URL.Query().Get("edit") == "1"
 	page.Audit = h.auditRowsForItem(r.Context(), item)
+	if h.vaultRemote != nil && h.vaultRemote.EnsureUnlocked != nil {
+		h.vaultRemote.EnsureUnlocked(r.Context())
+	}
+	if page.CredMode == vault.CredModeLinked && h.vault != nil && h.vault.Unlocked() && item.CredentialCipherID != nil {
+		if hit := h.vault.HitByID(*item.CredentialCipherID); hit != nil {
+			page.VaultSearch = hit.Name
+			page.CredSource = hit.Source
+		}
+	}
 	if item.Type == models.ItemTypeSync && page.VaultURL == "" {
 		page.VaultURL = h.activeVaultURL()
 	}

@@ -201,6 +201,9 @@ type FolderPage struct {
 	ShowTitle    bool
 	FolderCount  int
 	ItemCount    int
+	Edit         bool
+	Error        string
+	Notice       string
 }
 
 type ItemPage struct {
@@ -221,6 +224,9 @@ type ItemPage struct {
 	VaultURL     string
 	SyncEmail    string
 	Notes        string
+	CredMode     string
+	CredSource   string
+	HasPassword  bool
 	Error        string
 	Notice       string
 	Edit         bool
@@ -332,7 +338,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
 {{.OfflineBanner}}
 <script type="application/json" id="catalog-tree-data">{{.TreeJSON}}</script>
 <div class="flex h-full min-h-0">
@@ -352,7 +358,10 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
           class="w-full text-sm pl-8 pr-2.5 py-1.5 bg-zinc-950/80 border border-zinc-700/80 rounded-lg placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-emerald-500/40"/>
       </div>
     </div>
-    <div class="flex items-center justify-end px-2 pt-1.5 pb-0.5 shrink-0">
+    <div class="flex items-center justify-between px-2 pt-1.5 pb-0.5 shrink-0">
+      <button type="button" class="text-[11px] text-zinc-500 hover:text-zinc-200 px-1"
+        @click="$store.catalog.toggleAllVisible()"
+        x-text="$store.catalog.allVisibleSelected() ? 'Deselect all' : 'Select all'"></button>
       {{if .CanCreate}}
       <button type="button" @click="$dispatch('open-create')" class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm" title="Add folder or connection">{{icon "plus"}}</button>
       {{end}}
@@ -366,8 +375,13 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
       <template x-for="row in flat" :key="row.id + '-' + row.depth">
         <div class="px-1">
           <div class="flex items-center gap-0.5 rounded-md group"
-            :class="row.active ? 'bg-emerald-500/15 text-emerald-300' : 'text-zinc-300 hover:bg-zinc-800/70'"
-            :style="'padding-left:' + (0.35 + row.depth * 0.7) + 'rem'">
+            :class="(row.active || ($store.catalog && $store.catalog.hasRow(row))) ? 'bg-emerald-500/15 text-emerald-300' : 'text-zinc-300 hover:bg-zinc-800/70'"
+            :style="'padding-left:' + (0.35 + row.depth * 0.7) + 'rem'"
+            :data-sel="$store.catalog.rowKey(row)"
+            @contextmenu.prevent="$store.catalog.openMenu($event, row)">
+            <button type="button" class="shrink-0 w-4 h-4 flex items-center justify-center rounded border text-[10px] leading-none"
+              :class="($store.catalog && $store.catalog.hasRow(row)) ? 'border-emerald-500 bg-emerald-600 text-white opacity-100' : 'border-zinc-600 text-transparent opacity-0 group-hover:opacity-100'"
+              @click.stop="$store.catalog.toggleKey($store.catalog.rowKey(row))" title="Select">✓</button>
             <button type="button" class="shrink-0 w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-zinc-200"
               x-show="row.kind === 'folder'" @click.stop="toggle(row.id)" :aria-label="isOpen(row.id) ? 'Collapse' : 'Expand'">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-3.5 h-3.5 transition-transform" :class="isOpen(row.id) ? 'rotate-90' : ''"><path d="m9 18 6-6-6-6"/></svg>
@@ -393,8 +407,21 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   </aside>
   <main class="flex-1 flex flex-col min-w-0 min-h-0 bg-gradient-to-br from-zinc-950 via-zinc-950 to-zinc-900">
     <header class="h-12 shrink-0 border-b border-zinc-800/80 flex items-center justify-between px-5 bg-zinc-950/40 backdrop-blur">
-      <h1 class="text-sm font-medium tracking-wide text-zinc-100">{{if .Title}}{{.Title}}{{end}}</h1>
+      <div class="flex items-center gap-3 min-w-0">
+        <button type="button" class="text-[11px] text-zinc-500 hover:text-zinc-200 shrink-0"
+          @click="$store.catalog.toggleAllVisible()"
+          x-text="$store.catalog && $store.catalog.allVisibleSelected() ? 'Deselect all' : 'Select all'"></button>
+        <h1 class="text-sm font-medium tracking-wide text-zinc-100 truncate">{{if .Title}}{{.Title}}{{end}}</h1>
+      </div>
       <div class="flex items-center gap-3">
+        <template x-if="$store.catalog && $store.catalog.count() > 0">
+          <div class="flex items-center gap-2 mr-2">
+            <span class="text-xs text-emerald-300" x-text="$store.catalog.count() + ' selected'"></span>
+            <button type="button" class="text-xs px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-zinc-600" x-show="$store.catalog.count() === 1" @click="$store.catalog.editSelected()">Edit</button>
+            <button type="button" class="text-xs px-2 py-1 rounded-md bg-red-950/80 hover:bg-red-900/80 border border-red-800 text-red-200" @click="$store.catalog.deleteSelected()">Delete</button>
+            <button type="button" class="text-xs text-zinc-500 hover:text-zinc-300" @click="$store.catalog.clear()">Clear</button>
+          </div>
+        </template>
         {{if .ActiveVPN}}
         <form method="POST" action="/vpn/disconnect" class="flex items-center gap-2">
           <span class="text-xs text-amber-300">VPN {{.ActiveVPN}}</span>
@@ -470,6 +497,22 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
     </div>
   </div>
 </div>
+<div x-show="$store.catalog && $store.catalog.menu.open" x-cloak class="fixed z-[90] min-w-[10rem] py-1 rounded-lg border border-zinc-700 bg-zinc-900 shadow-xl"
+  :style="'left:' + $store.catalog.menu.x + 'px; top:' + $store.catalog.menu.y + 'px'"
+  @click.outside="$store.catalog.closeMenu()">
+  <button type="button" class="block w-full text-left px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800" @click="$store.catalog.menuEdit()">Edit</button>
+  <button type="button" class="block w-full text-left px-3 py-1.5 text-sm text-red-300 hover:bg-red-950/60" @click="$store.catalog.menuDelete()">Delete</button>
+</div>
+<div x-show="$store.catalog && $store.catalog.pendingDelete" x-cloak class="fixed inset-0 z-[100] bg-black/60 flex items-center justify-center" @click.self="$store.catalog.cancelDelete()" @keydown.escape.window="$store.catalog.cancelDelete()">
+  <div class="bg-zinc-900 border border-zinc-700 rounded-xl p-4 w-full max-w-sm mx-4 shadow-xl">
+    <p class="text-sm text-zinc-200" x-text="$store.catalog.pendingDeleteMsg"></p>
+    <p class="text-xs text-red-400 mt-2" x-show="$store.catalog.deleteError" x-text="$store.catalog.deleteError"></p>
+    <div class="flex justify-end gap-2 mt-4">
+      <button type="button" class="text-xs px-3 py-1.5 rounded-md text-zinc-400 hover:text-zinc-200" @click="$store.catalog.cancelDelete()">Cancel</button>
+      <button type="button" class="text-xs px-3 py-1.5 rounded-md bg-red-950/80 hover:bg-red-900/80 border border-red-800 text-red-200" :disabled="$store.catalog.busyDelete" @click="$store.catalog.confirmDelete()">Delete</button>
+    </div>
+  </div>
+</div>
 <div x-show="paletteOpen" x-cloak class="fixed inset-0 bg-black/60 flex items-start justify-center pt-24 z-50" @click.self="paletteOpen=false">
   <div class="bg-zinc-900 border border-zinc-700 rounded-lg w-full max-w-lg shadow-xl">
     <input type="search" name="q" placeholder="Search folders and items…" class="w-full bg-transparent px-4 py-3 outline-none border-b border-zinc-800"
@@ -478,6 +521,216 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   </div>
 </div>
 <script>
+document.addEventListener('alpine:init', function() {
+  Alpine.store('catalog', catalogSelectStore());
+});
+function catalogSelectStore() {
+  return {
+    selected: {},
+    lastKey: '',
+    menu: { open: false, x: 0, y: 0, key: '', href: '', name: '' },
+    key: function(kind, id) { return kind + ':' + id; },
+    rowKey: function(row) { return this.key(row.kind === 'folder' ? 'folder' : 'item', row.id); },
+    count: function() { return Object.keys(this.selected).length; },
+    has: function(kind, id) { return !!this.selected[this.key(kind, id)]; },
+    hasRow: function(row) { return !!this.selected[this.rowKey(row)]; },
+    clear: function() { this.selected = {}; this.lastKey = ''; this.closeMenu(); },
+    closeMenu: function() { this.menu.open = false; },
+    deleteURL: function() {
+      return document.body.getAttribute('data-catalog') === 'private' ? '/vault/catalog/delete' : '/catalog/delete';
+    },
+    toggleKey: function(key) {
+      var next = Object.assign({}, this.selected);
+      if (next[key]) delete next[key]; else next[key] = true;
+      this.selected = next;
+      this.lastKey = key;
+    },
+    selectOnly: function(key) {
+      var next = {};
+      next[key] = true;
+      this.selected = next;
+      this.lastKey = key;
+    },
+    selectRange: function(keys, fromKey, toKey) {
+      var a = keys.indexOf(fromKey), b = keys.indexOf(toKey);
+      if (a < 0) a = b;
+      if (b < 0) b = a;
+      if (a < 0) return;
+      if (a > b) { var t = a; a = b; b = t; }
+      var next = Object.assign({}, this.selected);
+      for (var i = a; i <= b; i++) next[keys[i]] = true;
+      this.selected = next;
+      this.lastKey = toKey;
+    },
+    fromEl: function(el) {
+      return { kind: el.getAttribute('data-kind'), id: el.getAttribute('data-id'), href: el.getAttribute('data-href'), name: el.getAttribute('data-name') || '' };
+    },
+    gridKeys: function(el) {
+      var grid = el && el.closest ? el.closest('[data-catalog-grid]') : null;
+      if (!grid) return [];
+      return Array.prototype.map.call(grid.querySelectorAll('[data-sel]'), function(n) { return n.getAttribute('data-sel'); });
+    },
+    typingTarget: function(el) {
+      if (!el) return false;
+      var tag = (el.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      return !!el.isContentEditable;
+    },
+    pendingDelete: false,
+    pendingDeleteMsg: '',
+    busyDelete: false,
+    deleteError: '',
+    visibleKeys: function() {
+      var seen = {}, keys = [];
+      document.querySelectorAll('[data-sel]').forEach(function(el) {
+        var k = el.getAttribute('data-sel');
+        if (k && !seen[k]) { seen[k] = true; keys.push(k); }
+      });
+      return keys;
+    },
+    selectAll: function(keys) {
+      var next = {};
+      (keys || []).forEach(function(k) { if (k) next[k] = true; });
+      this.selected = next;
+      this.lastKey = keys && keys.length ? keys[keys.length - 1] : '';
+    },
+    selectAllVisible: function() { this.selectAll(this.visibleKeys()); },
+    allVisibleSelected: function() {
+      var keys = this.visibleKeys();
+      if (!keys.length) return false;
+      for (var i = 0; i < keys.length; i++) {
+        if (!this.selected[keys[i]]) return false;
+      }
+      return true;
+    },
+    toggleAllVisible: function() {
+      if (this.allVisibleSelected()) this.clear();
+      else this.selectAllVisible();
+    },
+    onEscape: function() {
+      if (this.pendingDelete) { this.cancelDelete(); return; }
+      this.clear();
+    },
+    cancelDelete: function() {
+      this.pendingDelete = false;
+      this.busyDelete = false;
+    },
+    confirmDelete: function() {
+      if (this.busyDelete) return;
+      this.submitDelete();
+    },
+    deleteSelected: function() {
+      if (this.count() === 0) return;
+      this.closeMenu();
+      this.deleteError = '';
+      var n = this.count();
+      this.pendingDeleteMsg = n === 1 ? 'Delete this entry? Folders also delete their contents.' : 'Delete ' + n + ' entries? Folders also delete their contents.';
+      this.pendingDelete = true;
+    },
+    submitDelete: function() {
+      var self = this;
+      if (self.count() === 0 || self.busyDelete) return;
+      self.busyDelete = true;
+      var body = new URLSearchParams();
+      body.set('return', location.pathname + location.search);
+      Object.keys(self.selected).forEach(function(sel) { body.append('sel', sel); });
+      fetch(self.deleteURL(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        credentials: 'same-origin',
+        redirect: 'follow'
+      }).then(function(res) {
+        if (res.redirected || res.ok) {
+          window.location.href = res.url;
+          return;
+        }
+        return res.text().then(function(t) {
+          self.busyDelete = false;
+          self.deleteError = (t || '').replace(/<[^>]+>/g, ' ').trim() || ('Delete failed (' + res.status + ')');
+        });
+      }).catch(function(err) {
+        self.busyDelete = false;
+        self.deleteError = String(err);
+      });
+    },
+    click: function(ev, row, orderedKeys) {
+      var key = this.rowKey(row);
+      if (ev.shiftKey && this.lastKey && orderedKeys && orderedKeys.length) {
+        ev.preventDefault();
+        this.selectRange(orderedKeys, this.lastKey, key);
+        return true;
+      }
+      if (ev.metaKey || ev.ctrlKey) {
+        ev.preventDefault();
+        this.toggleKey(key);
+        return true;
+      }
+      return false;
+    },
+    openMenu: function(ev, row) {
+      var key = this.rowKey(row);
+      if (!this.selected[key]) this.selectOnly(key);
+      var x = ev.clientX, y = ev.clientY;
+      if (x + 160 > window.innerWidth) x = window.innerWidth - 170;
+      if (y + 80 > window.innerHeight) y = window.innerHeight - 90;
+      this.menu = { open: true, x: x, y: y, key: key, href: row.href || '', name: row.name || '' };
+    },
+    editHref: function(href) {
+      if (!href) return '';
+      return href + (href.indexOf('?') >= 0 ? '&' : '?') + 'edit=1';
+    },
+    editSelected: function() {
+      var keys = Object.keys(this.selected);
+      if (keys.length !== 1) return;
+      var parts = keys[0].split(':');
+      var href = (this.menu.href && this.menu.key === keys[0]) ? this.menu.href : '';
+      if (!href) {
+        var prefix = document.body.getAttribute('data-catalog') === 'private' ? '/vault' : '';
+        href = prefix + (parts[0] === 'folder' ? '/folders/' : '/items/') + parts[1];
+      }
+      location.href = this.editHref(href);
+    },
+    menuEdit: function() {
+      var href = this.menu.href;
+      this.closeMenu();
+      if (href) location.href = this.editHref(href);
+    },
+    menuDelete: function() {
+      this.closeMenu();
+      this.deleteSelected();
+    },
+    onDeleteKey: function(ev) {
+      if (this.typingTarget(ev.target) || this.count() === 0 || this.pendingDelete) return;
+      ev.preventDefault();
+      this.deleteSelected();
+    }
+  };
+}
+function applyVaultHit(el) {
+  var form = el && el.closest ? el.closest('form') : null;
+  if (!form) return;
+  var id = el.getAttribute('data-id') || '';
+  var name = el.getAttribute('data-name') || '';
+  var source = el.getAttribute('data-source') || '';
+  var modeEl = form.querySelector('[name=credential_mode]');
+  var mode = modeEl ? modeEl.value : '';
+  var cid = document.getElementById('credential-cipher-id');
+  var linkedName = document.getElementById('linked-vault-name');
+  var searchField = null;
+  form.querySelectorAll('[name=vault_search]').forEach(function(inp) {
+    if (inp.id !== 'linked-vault-name') searchField = inp;
+  });
+  if (mode === 'linked') {
+    if (cid) { cid.disabled = false; cid.value = id; }
+    if (linkedName) { linkedName.disabled = false; linkedName.value = name; }
+    var label = document.getElementById('linked-vault-label');
+    if (label) label.textContent = 'Linked: ' + name + (source ? ' · ' + source : '');
+  } else if (searchField) {
+    searchField.disabled = false;
+    searchField.value = name;
+  }
+}
 function parseCatalogTree() {
   try {
     var el = document.getElementById('catalog-tree-data');
@@ -573,6 +826,8 @@ function catalogSidebar(tree) {
       return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4">' + path + '</svg>';
     },
     onRowClick: function(ev, row) {
+      var keys = this.flat.map(function(r) { return Alpine.store('catalog').rowKey(r); });
+      if (Alpine.store('catalog').click(ev, row, keys)) return;
       if (row.kind !== 'ssh') return;
       ev.preventDefault();
       if (window.htmx) {
@@ -932,7 +1187,7 @@ function catalogSidebar(tree) {
 <a href="/settings#tools" class="inline-block px-4 py-2 text-sm text-zinc-400 hover:text-zinc-200">Back to Settings</a>
 </div>{{end}}
 
-{{define "folder"}}<div class="space-y-6">
+{{define "folder"}}<div class="space-y-6" x-data="{ folderEdit: {{if .Edit}}true{{else}}false{{end}}, vpnMode: '{{if .Folder.VPNMode}}{{.Folder.VPNMode}}{{else}}inherit{{end}}' }">
   <div>
     {{if .ShowTitle}}<h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Folder.Name}}</h2>{{end}}
     <div class="{{if .ShowTitle}}mt-2 {{end}}flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -943,32 +1198,53 @@ function catalogSidebar(tree) {
     </div>
   </div>
 
+  {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded-lg px-3 py-2 whitespace-pre-wrap">{{.Error}}</p>{{end}}
+  {{if .Notice}}<p class="text-emerald-400 text-sm bg-emerald-950/30 border border-emerald-900/40 rounded-lg px-3 py-2">{{.Notice}}</p>{{end}}
+
   {{if or .ChildCards .Items}}
-  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3" data-catalog-grid>
     {{range .ChildCards}}
-    <a href="{{$.RoutePrefix}}/folders/{{.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
-      <div class="flex items-start gap-3">
-        <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg .IconRef}}</span>
-        <div class="min-w-0 flex-1">
-          <p class="font-medium text-zinc-100 truncate">{{.Name}}</p>
-          <p class="text-xs text-zinc-500 mt-1">{{.SubfolderCount}} folders · {{.ItemCount}} entries</p>
+    <div class="relative group rounded-xl border bg-zinc-900/50 hover:bg-zinc-900 p-4 transition-colors"
+      data-sel="folder:{{.ID}}" data-kind="folder" data-id="{{.ID}}" data-href="{{$.RoutePrefix}}/folders/{{.ID}}" data-name="{{.Name}}"
+      :class="$store.catalog.has('folder', '{{.ID}}') ? 'border-emerald-600/70 ring-1 ring-emerald-500/30' : 'border-zinc-800/80 hover:border-emerald-700/50'"
+      @contextmenu.prevent="$store.catalog.openMenu($event, $store.catalog.fromEl($el))">
+      <button type="button" class="absolute top-3 right-3 w-4 h-4 flex items-center justify-center rounded border text-[10px] leading-none z-10"
+        :class="$store.catalog.has('folder', '{{.ID}}') ? 'border-emerald-500 bg-emerald-600 text-white opacity-100' : 'border-zinc-600 text-transparent opacity-0 group-hover:opacity-100'"
+        @click.stop="$store.catalog.toggleKey('folder:{{.ID}}')" title="Select">✓</button>
+      <a href="{{$.RoutePrefix}}/folders/{{.ID}}" class="block"
+        @click="$store.catalog.click($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg .IconRef}}</span>
+          <div class="min-w-0 flex-1 pr-5">
+            <p class="font-medium text-zinc-100 truncate">{{.Name}}</p>
+            <p class="text-xs text-zinc-500 mt-1">{{.SubfolderCount}} folders · {{.ItemCount}} entries</p>
+          </div>
         </div>
-      </div>
-    </a>
+      </a>
+    </div>
     {{end}}
     {{range .Items}}
-    <a href="{{$.RoutePrefix}}/items/{{.Item.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
-      <div class="flex items-start gap-3">
-        <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg (typeIcon .Item.Type)}}</span>
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center justify-between gap-2">
-            <p class="font-medium text-zinc-100 truncate">{{.Item.Name}}</p>
-            <span class="text-[10px] uppercase tracking-wide text-zinc-600 shrink-0">{{.Item.Type}}</span>
+    <div class="relative group rounded-xl border bg-zinc-900/50 hover:bg-zinc-900 p-4 transition-colors"
+      data-sel="item:{{.Item.ID}}" data-kind="item" data-id="{{.Item.ID}}" data-href="{{$.RoutePrefix}}/items/{{.Item.ID}}" data-name="{{.Item.Name}}"
+      :class="$store.catalog.has('item', '{{.Item.ID}}') ? 'border-emerald-600/70 ring-1 ring-emerald-500/30' : 'border-zinc-800/80 hover:border-emerald-700/50'"
+      @contextmenu.prevent="$store.catalog.openMenu($event, $store.catalog.fromEl($el))">
+      <button type="button" class="absolute top-3 right-3 w-4 h-4 flex items-center justify-center rounded border text-[10px] leading-none z-10"
+        :class="$store.catalog.has('item', '{{.Item.ID}}') ? 'border-emerald-500 bg-emerald-600 text-white opacity-100' : 'border-zinc-600 text-transparent opacity-0 group-hover:opacity-100'"
+        @click.stop="$store.catalog.toggleKey('item:{{.Item.ID}}')" title="Select">✓</button>
+      <a href="{{$.RoutePrefix}}/items/{{.Item.ID}}" class="block"
+        @click="$store.catalog.click($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
+        <div class="flex items-start gap-3">
+          <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg (typeIcon .Item.Type)}}</span>
+          <div class="min-w-0 flex-1 pr-5">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-medium text-zinc-100 truncate">{{.Item.Name}}</p>
+              <span class="text-[10px] uppercase tracking-wide text-zinc-600 shrink-0">{{.Item.Type}}</span>
+            </div>
+            {{if .Host}}<p class="text-xs text-zinc-500 mt-1 truncate">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</p>{{else}}<p class="text-xs text-zinc-600 mt-1">{{.VPNLabel}}</p>{{end}}
           </div>
-          {{if .Host}}<p class="text-xs text-zinc-500 mt-1 truncate">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</p>{{else}}<p class="text-xs text-zinc-600 mt-1">{{.VPNLabel}}</p>{{end}}
         </div>
-      </div>
-    </a>
+      </a>
+    </div>
     {{end}}
   </div>
   {{else}}
@@ -977,9 +1253,39 @@ function catalogSidebar(tree) {
     <p class="text-xs text-zinc-600 mt-1">Use + in the sidebar to add a folder or connection.</p>
   </div>
   {{end}}
+
+  {{if .ShowTitle}}
+  <div class="pt-2 space-y-3">
+    <div class="flex items-center gap-2">
+      <button type="button" @click="folderEdit = !folderEdit" class="text-xs px-3 py-1.5 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-zinc-200" x-text="folderEdit ? 'Close edit' : 'Edit folder'"></button>
+      <form method="POST" action="{{.RoutePrefix}}/catalog/delete" class="inline">
+        <input type="hidden" name="return" value="{{.RoutePrefix}}/folders/{{.Folder.ID}}"/>
+        <input type="hidden" name="sel" value="folder:{{.Folder.ID}}"/>
+        <button type="button" class="text-xs px-3 py-1.5 rounded-md border border-red-900/60 text-red-400/80 hover:text-red-300 hover:bg-red-950/40" @click="$store.catalog.selectOnly('folder:{{.Folder.ID}}'); $store.catalog.deleteSelected()">Delete folder</button>
+      </form>
+    </div>
+    <div x-show="folderEdit" x-cloak class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+      <p class="text-xs uppercase tracking-wider text-zinc-500 mb-3">Edit folder</p>
+      <form method="POST" action="{{.RoutePrefix}}/folders/{{.Folder.ID}}" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <input type="hidden" name="row_version" value="{{.Folder.RowVersion}}"/>
+        <input name="name" value="{{.Folder.Name}}" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+        <select name="vpn_mode" x-model="vpnMode" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
+          <option value="inherit" {{if eqMode .Folder.VPNMode "inherit"}}selected{{end}}>VPN: inherited (parent folder)</option>
+          <option value="none" {{if eqMode .Folder.VPNMode "none"}}selected{{end}}>VPN: none</option>
+          <option value="specific" {{if eqMode .Folder.VPNMode "specific"}}selected{{end}}>VPN: this folder…</option>
+        </select>
+        <select name="vpn_item_id" x-show="vpnMode === 'specific'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
+          <option value="">Select VPN</option>
+          {{range .VPNItems}}<option value="{{.ID}}" {{if eq .ID (deref $.Folder.VPNItemID)}}selected{{end}}>{{.Name}}</option>{{end}}
+        </select>
+        <button class="sm:col-span-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Save changes</button>
+      </form>
+    </div>
+  </div>
+  {{end}}
 </div>{{end}}
 
-{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false }">
+{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false, credMode: '{{if .CredMode}}{{.CredMode}}{{else}}search{{end}}' }">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if eqType .Item.Type "sync"}}Bitwarden Sync{{else}}{{.Item.Type}}{{end}}</p>
@@ -994,6 +1300,11 @@ function catalogSidebar(tree) {
       {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
       {{else if not .Caps.Connect}}<a href="{{.DeepLink}}" class="inline-block px-4 py-2 bg-zinc-800 rounded-lg border border-zinc-600 text-sm">Open in Desktop App</a>{{end}}
       <button type="button" @click="edit = !edit" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700" x-text="edit ? 'Close edit' : 'Edit'"></button>
+      <form method="POST" action="{{.RoutePrefix}}/catalog/delete" class="inline">
+        <input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/>
+        <input type="hidden" name="sel" value="item:{{.Item.ID}}"/>
+        <button type="button" class="px-4 py-2 bg-zinc-800 hover:bg-red-950/50 rounded-lg text-sm border border-zinc-700 hover:border-red-800 text-red-300" @click="$store.catalog.selectOnly('item:{{.Item.ID}}'); $store.catalog.deleteSelected()">Delete</button>
+      </form>
     </div>
   </div>
 
@@ -1022,7 +1333,12 @@ function catalogSidebar(tree) {
       {{end}}
       {{if or (eqType .Item.Type "rdp") (eqType .Item.Type "ssh")}}
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Host</dt><dd class="font-mono text-zinc-200">{{if .Host}}{{.Host}}{{else}}—{{end}}{{if .Port}}:{{.Port}}{{end}}</dd></div>
-      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Username</dt><dd class="text-zinc-200">{{if .Username}}{{.Username}}{{else}}<span class="text-zinc-600">from vault</span>{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Credentials</dt><dd class="text-zinc-200 text-right">
+        {{if eq .CredMode "static"}}Static{{if .Username}} · {{.Username}}{{end}}{{if .HasPassword}} · password saved{{end}}
+        {{else if eq .CredMode "linked"}}Linked{{if .VaultSearch}} · {{.VaultSearch}}{{end}}{{if .CredSource}} <span class="text-zinc-500">({{.CredSource}})</span>{{end}}
+        {{else}}Search{{if .VaultSearch}} · {{.VaultSearch}}{{else}} · vault name{{end}}
+        {{end}}
+      </dd></div>
       {{end}}
       {{if eqType .Item.Type "web"}}
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">URL</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .URL}}{{.URL}}{{else}}—{{end}}</dd></div>
@@ -1035,9 +1351,6 @@ function catalogSidebar(tree) {
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Vaultwarden</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .VaultURL}}{{.VaultURL}}{{else}}—{{end}}</dd></div>
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Email</dt><dd class="text-zinc-200">{{if .SyncEmail}}{{.SyncEmail}}{{else}}—{{end}}</dd></div>
       {{if .Notes}}<div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Notes</dt><dd class="text-zinc-200 text-right">{{.Notes}}</dd></div>{{end}}
-      {{else}}
-      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Vault search</dt><dd class="font-mono text-zinc-200">{{if .VaultSearch}}{{.VaultSearch}}{{else}}—{{end}}</dd></div>
-      {{if .Item.CredentialCipherID}}<div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Cipher ID</dt><dd class="font-mono text-xs text-zinc-400 truncate max-w-[16rem]">{{.Item.CredentialCipherID}}</dd></div>{{end}}
       {{end}}
     </dl>
   </div>
@@ -1059,7 +1372,33 @@ function catalogSidebar(tree) {
       </select>
       <input name="host" value="{{.Host}}" placeholder="Host" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="port" value="{{if .Port}}{{.Port}}{{end}}" placeholder="Port" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="username" value="{{.Username}}" placeholder="Username" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+      <div class="sm:col-span-2 space-y-2" x-show="typ === 'rdp' || typ === 'ssh'">
+        <input type="hidden" name="credential_mode" :value="credMode"/>
+        <p class="text-xs uppercase tracking-wider text-zinc-500">Credentials</p>
+        <div class="flex gap-1 p-0.5 rounded-lg bg-zinc-950 border border-zinc-800">
+          <button type="button" class="flex-1 text-xs px-2 py-1.5 rounded-md" :class="credMode === 'linked' ? 'bg-emerald-600/90 text-white' : 'text-zinc-400 hover:text-zinc-200'" @click="credMode='linked'">Linked</button>
+          <button type="button" class="flex-1 text-xs px-2 py-1.5 rounded-md" :class="credMode === 'static' ? 'bg-emerald-600/90 text-white' : 'text-zinc-400 hover:text-zinc-200'" @click="credMode='static'">Static</button>
+          <button type="button" class="flex-1 text-xs px-2 py-1.5 rounded-md" :class="credMode === 'search' ? 'bg-emerald-600/90 text-white' : 'text-zinc-400 hover:text-zinc-200'" @click="credMode='search'">Search</button>
+        </div>
+        <div x-show="credMode === 'linked'" class="space-y-2">
+          <p class="text-xs text-zinc-500">Pick a login from Private or Shared vault. Shared connections can use a private login.</p>
+          <input type="search" name="q" placeholder="Search vault by name…" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
+            hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-edit" :disabled="credMode !== 'linked'"/>
+          <input type="hidden" name="credential_cipher_id" id="credential-cipher-id" value="{{if .Item.CredentialCipherID}}{{.Item.CredentialCipherID}}{{end}}" :disabled="credMode !== 'linked'"/>
+          <input type="hidden" name="vault_search" id="linked-vault-name" value="{{.VaultSearch}}" :disabled="credMode !== 'linked'"/>
+          {{if .VaultSearch}}<p class="text-xs text-emerald-300" id="linked-vault-label">Linked: {{.VaultSearch}}{{if .CredSource}} · {{.CredSource}}{{end}}</p>{{else}}<p class="text-xs text-zinc-500" id="linked-vault-label">No login linked yet.</p>{{end}}
+        </div>
+        <div x-show="credMode === 'static'" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input name="username" value="{{.Username}}" placeholder="Username" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static'"/>
+          <input name="password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password (optional){{end}}" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static'"/>
+        </div>
+        <div x-show="credMode === 'search'" class="space-y-2">
+          <p class="text-xs text-zinc-500">Look up by name at connect time in Private and Shared. <span class="font-mono">#ARCNET_SSH</span> and <span class="font-mono">ARCNET_SSH</span> both match.</p>
+          <input name="vault_search" value="{{.VaultSearch}}" placeholder="Vault name (e.g. ARCNET_SSH)" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
+            hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-edit" :disabled="credMode !== 'search'"/>
+        </div>
+        <div id="vault-hits-edit" class="max-h-36 overflow-auto border border-zinc-800 rounded-lg" x-show="credMode === 'linked' || credMode === 'search'"></div>
+      </div>
       <input name="url" value="{{.URL}}" placeholder="https://…" x-show="typ === 'web'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <select name="provider" x-show="typ === 'vpn'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
         <option value="wireguard" {{if eq .Provider "wireguard"}}selected{{end}}>WireGuard</option>
@@ -1078,10 +1417,6 @@ function catalogSidebar(tree) {
         <option value="">Select VPN</option>
         {{range .VPNItems}}<option value="{{.ID}}" {{if eq .ID (deref $.Item.VPNItemID)}}selected{{end}}>{{.Name}}</option>{{end}}
       </select>
-      <input name="credential_cipher_id" value="{{if .Item.CredentialCipherID}}{{.Item.CredentialCipherID}}{{end}}" placeholder="Vault cipher ID (optional)" x-show="typ !== 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="vault_search" value="{{.VaultSearch}}" placeholder="Vault search (e.g. #ARCNET_SSH)" x-show="typ !== 'sync' && typ !== 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
-        hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-edit"/>
-      <div id="vault-hits-edit" class="sm:col-span-2 max-h-32 overflow-auto border border-zinc-800 rounded-lg" x-show="typ !== 'sync' && typ !== 'credential'"></div>
       <button class="sm:col-span-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Save changes</button>
     </form>
   </div>
@@ -1144,10 +1479,12 @@ function catalogSidebar(tree) {
 
 {{define "vault_search"}}{{if not .Unlocked}}<p class="px-4 py-2 text-zinc-500 text-sm">Unlock the personal vault first.</p>
 {{else}}{{range .Hits}}
-<button type="button" class="block w-full text-left px-4 py-2 hover:bg-zinc-800 text-sm" onclick="document.querySelector('[name=credential_cipher_id]').value='{{.ID}}'; document.querySelector('[name=vault_search]') && (document.querySelector('[name=vault_search]').value='{{.Name}}')">
-  <span class="font-medium">{{.Name}}</span> <span class="text-zinc-500 text-xs">{{.Username}}</span>
+<button type="button" class="block w-full text-left px-4 py-2 hover:bg-zinc-800 text-sm" data-id="{{.ID}}" data-name="{{.Name}}" data-source="{{.Source}}" onclick="applyVaultHit(this)">
+  <span class="font-medium">{{.Name}}</span>
+  <span class="text-zinc-500 text-xs">{{.Username}}</span>
+  {{if .Source}}<span class="text-[10px] uppercase tracking-wide text-zinc-600 ml-1">{{.Source}}</span>{{end}}
 </button>
-{{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No personal logins match.</p>{{end}}{{end}}{{end}}
+{{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No logins match in Private or Shared vault.</p>{{end}}{{end}}{{end}}
 
 {{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false, busy: false, busyLabel: 'Syncing vault…' }"
   @submit.capture="if (($event.target.getAttribute('action') || '').includes('bitwarden-sync')) { setTimeout(() => { busy = true; busyLabel = 'Syncing from Vaultwarden…' }, 0); }">

@@ -94,6 +94,9 @@ func (s *Swap) ListFolders(ctx context.Context, orgID string) ([]models.Folder, 
 func (s *Swap) ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error) {
 	return s.current().ListPrivateFolders(ctx, orgID, userID)
 }
+func (s *Swap) EnsurePrivateRoot(ctx context.Context, orgID, userID string) (*models.Folder, error) {
+	return s.current().EnsurePrivateRoot(ctx, orgID, userID)
+}
 func (s *Swap) GetFolder(ctx context.Context, id string) (*models.Folder, error) {
 	return s.current().GetFolder(ctx, id)
 }
@@ -108,6 +111,9 @@ func (s *Swap) ReplaceFolder(ctx context.Context, f *models.Folder) error {
 }
 func (s *Swap) DeleteFolder(ctx context.Context, id string) error {
 	return s.current().DeleteFolder(ctx, id)
+}
+func (s *Swap) DeleteFolderTree(ctx context.Context, id string) error {
+	return s.current().DeleteFolderTree(ctx, id)
 }
 
 func (s *Swap) GetFolderACL(ctx context.Context, folderID string) ([]models.FolderACL, error) {

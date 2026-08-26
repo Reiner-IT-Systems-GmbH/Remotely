@@ -311,6 +311,7 @@ type Hit struct {
 	ID       string
 	Name     string
 	Username string
+	Source   string // "private" or "shared"
 }
 
 func (c *Client) isPersonal(cp Cipher) bool {
@@ -325,13 +326,52 @@ func (c *Client) SearchPersonal(query string) []Hit {
 	return c.searchHits(query, true)
 }
 
+// SearchAll returns personal (Private) hits first, then organization (Shared) hits.
+func (c *Client) SearchAll(query string) []Hit {
+	personal := c.searchHits(query, true)
+	shared := c.searchHits(query, false)
+	out := make([]Hit, 0, len(personal)+len(shared))
+	out = append(out, personal...)
+	out = append(out, shared...)
+	if len(out) > 200 {
+		return out[:200]
+	}
+	return out
+}
+
+func (c *Client) HitByID(id string) *Hit {
+	if c == nil || id == "" || !c.Unlocked() {
+		return nil
+	}
+	cp, err := c.GetCipher(id)
+	if err != nil || cp.Type != 1 {
+		return nil
+	}
+	name, err := cp.Name.Decrypt(c.userKey)
+	if err != nil {
+		return nil
+	}
+	hit := Hit{ID: cp.ID, Name: name, Source: "shared"}
+	if c.isPersonal(*cp) {
+		hit.Source = "private"
+	}
+	if cp.Login != nil {
+		hit.Username, _ = cp.Login.Username.Decrypt(c.userKey)
+	}
+	return &hit
+}
+
 func (c *Client) searchHits(query string, personal bool) []Hit {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if !c.unlocked {
 		return nil
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := NormalizeVaultName(query)
+	src := "shared"
+	if personal {
+		src = "private"
+	}
 	var out []Hit
 	for _, cp := range c.ciphers {
 		if c.isPersonal(cp) != personal || cp.Type != 1 {
@@ -341,10 +381,10 @@ func (c *Client) searchHits(query string, personal bool) []Hit {
 		if err != nil {
 			continue
 		}
-		if q != "" && !strings.Contains(strings.ToLower(name), q) {
+		if q != "" && !strings.Contains(NormalizeVaultName(name), q) {
 			continue
 		}
-		hit := Hit{ID: cp.ID, Name: name}
+		hit := Hit{ID: cp.ID, Name: name, Source: src}
 		if cp.Login != nil {
 			hit.Username, _ = cp.Login.Username.Decrypt(c.userKey)
 		}

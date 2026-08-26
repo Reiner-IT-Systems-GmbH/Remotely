@@ -18,7 +18,13 @@ func TestMatchHitExactAndHash(t *testing.T) {
 	if h := matchHit(hits, "ARCNET_SSH"); h == nil || h.ID != "1" {
 		t.Fatalf("%+v", h)
 	}
+	if h := matchHit(hits, "#ARCNET_SSH"); h == nil || h.ID != "1" {
+		t.Fatalf("hash should match plain name %+v", h)
+	}
 	if h := matchHit(hits, "#ARCNET_USER"); h == nil || h.ID != "2" {
 		t.Fatalf("%+v", h)
+	}
+	if h := matchHit(hits, "ARCNET_USER"); h == nil || h.ID != "2" {
+		t.Fatalf("plain should match hash name %+v", h)
 	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rhw/remotely/server/pkg/auth"
 	"github.com/rhw/remotely/server/pkg/models"
+	"github.com/rhw/remotely/server/pkg/store"
 )
 
 //go:embed migrations/*.sql
@@ -375,6 +376,33 @@ func (s *Store) DeleteFolder(ctx context.Context, id string) error {
 	return err
 }
 
+func (s *Store) DeleteFolderTree(ctx context.Context, id string) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM folders WHERE parent_id=?`, id)
+	if err != nil {
+		return err
+	}
+	var children []string
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			rows.Close()
+			return err
+		}
+		children = append(children, cid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, cid := range children {
+		if err := s.DeleteFolderTree(ctx, cid); err != nil {
+			return err
+		}
+	}
+	return s.DeleteFolder(ctx, id)
+}
+
 func (s *Store) GetFolderACL(ctx context.Context, folderID string) ([]models.FolderACL, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT folder_id,group_id,role FROM folder_acl WHERE folder_id=?`, folderID)
 	if err != nil {
@@ -668,47 +696,130 @@ func (s *Store) EnqueueItemOutbox(ctx context.Context, entry *models.ItemOutboxE
 }
 
 func (s *Store) FlushItemOutbox(ctx context.Context, entries []models.ItemOutboxEntry) error {
-	// Do not BeginTx here: SQLite is limited to one connection (MaxOpenConns=1).
-	// An open transaction would hold that connection while ReplaceFolder/ReplaceItem
-	// wait on the pool — deadlock, client sees /sync/push header timeout.
+	// SQLite MaxOpenConns=1: never BeginTx around ReplaceFolder/ReplaceItem.
+	var folderEntries, other []models.ItemOutboxEntry
 	for _, e := range entries {
-		switch e.Operation {
-		case "folder.upsert":
-			var folder models.Folder
-			if err := json.Unmarshal(e.Payload, &folder); err != nil {
+		if e.Operation == "folder.upsert" {
+			folderEntries = append(folderEntries, e)
+			continue
+		}
+		other = append(other, e)
+	}
+	folders := make([]models.Folder, 0, len(folderEntries))
+	byID := make(map[string]models.ItemOutboxEntry, len(folderEntries))
+	for _, e := range folderEntries {
+		var folder models.Folder
+		if err := json.Unmarshal(e.Payload, &folder); err != nil {
+			return err
+		}
+		folders = append(folders, folder)
+		byID[folder.ID] = e
+	}
+	known := map[string]struct{}{}
+	for _, f := range store.OrderFolders(folders) {
+		if err := s.fixFolderParent(ctx, &f, known); err != nil {
+			return err
+		}
+		if err := s.ReplaceFolder(ctx, &f); err != nil {
+			return err
+		}
+		known[f.ID] = struct{}{}
+		if e, ok := byID[f.ID]; ok {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM item_outbox WHERE id=?`, e.ID); err != nil {
 				return err
 			}
-			if err := s.ReplaceFolder(ctx, &folder); err != nil {
-				return err
-			}
-		case "create", "update", "item.upsert":
-			var item models.Item
-			if err := json.Unmarshal(e.Payload, &item); err != nil {
-				return err
-			}
-			if e.Operation == "item.upsert" {
-				if err := s.ReplaceItem(ctx, &item); err != nil {
-					return err
-				}
-			} else if e.Operation == "create" {
-				if err := s.CreateItem(ctx, &item); err != nil {
-					return err
-				}
-			} else {
-				if err := s.UpdateItem(ctx, &item); err != nil {
-					return err
-				}
-			}
-		case "delete":
-			if err := s.DeleteItem(ctx, e.ItemID); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("unknown operation %s", e.Operation)
+		}
+	}
+	for _, e := range other {
+		if err := s.flushOutboxEntry(ctx, e, known); err != nil {
+			return err
 		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM item_outbox WHERE id=?`, e.ID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *Store) fixFolderParent(ctx context.Context, f *models.Folder, known map[string]struct{}) error {
+	if f.ParentID == nil || *f.ParentID == "" {
+		return nil
+	}
+	pid := *f.ParentID
+	if _, ok := known[pid]; ok || s.folderExists(ctx, pid) {
+		return nil
+	}
+	if f.OwnerUserID != nil && *f.OwnerUserID != "" {
+		root, err := s.EnsurePrivateRoot(ctx, f.OrgID, *f.OwnerUserID)
+		if err != nil {
+			return err
+		}
+		if root.ID == f.ID {
+			f.ParentID = nil
+			return nil
+		}
+		f.ParentID = &root.ID
+		return nil
+	}
+	f.ParentID = nil
+	return nil
+}
+
+func (s *Store) flushOutboxEntry(ctx context.Context, e models.ItemOutboxEntry, known map[string]struct{}) error {
+	switch e.Operation {
+	case "create", "update", "item.upsert":
+		var item models.Item
+		if err := json.Unmarshal(e.Payload, &item); err != nil {
+			return err
+		}
+		if err := s.fixItemFolder(ctx, &item, known); err != nil {
+			return err
+		}
+		switch e.Operation {
+		case "item.upsert":
+			return s.ReplaceItem(ctx, &item)
+		case "create":
+			if existing, err := s.GetItem(ctx, item.ID); err == nil && existing != nil {
+				return s.ReplaceItem(ctx, &item)
+			}
+			return s.CreateItem(ctx, &item)
+		default:
+			return s.UpdateItem(ctx, &item)
+		}
+	case "delete":
+		return s.DeleteItem(ctx, e.ItemID)
+	case "folder.delete":
+		return s.DeleteFolderTree(ctx, e.ItemID)
+	default:
+		return fmt.Errorf("unknown operation %s", e.Operation)
+	}
+}
+
+func (s *Store) fixItemFolder(ctx context.Context, item *models.Item, known map[string]struct{}) error {
+	if _, ok := known[item.FolderID]; ok || s.folderExists(ctx, item.FolderID) {
+		return nil
+	}
+	if item.OwnerUserID != nil && *item.OwnerUserID != "" {
+		root, err := s.EnsurePrivateRoot(ctx, item.OrgID, *item.OwnerUserID)
+		if err != nil {
+			return err
+		}
+		item.FolderID = root.ID
+		return nil
+	}
+	folders, err := s.ListFolders(ctx, item.OrgID)
+	if err != nil {
+		return err
+	}
+	for i := range folders {
+		f := folders[i]
+		if (f.ParentID == nil || *f.ParentID == "") && f.Name == "Connections" {
+			item.FolderID = f.ID
+			return nil
+		}
+	}
+	if len(folders) > 0 {
+		item.FolderID = folders[0].ID
 	}
 	return nil
 }

@@ -14,7 +14,7 @@ func TestOrderFoldersParentsFirst(t *testing.T) {
 		{ID: child, ParentID: &root, Name: "child"},
 		{ID: root, Name: "root"},
 	}
-	got := orderFolders(folders)
+	got := OrderFolders(folders)
 	if len(got) != 3 || got[0].ID != root || got[1].ID != child || got[2].ID != "leaf" {
 		t.Fatalf("order: %+v", got)
 	}

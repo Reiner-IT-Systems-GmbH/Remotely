@@ -99,17 +99,21 @@ type FolderACL struct {
 }
 
 type RDPSettings struct {
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username,omitempty"`
-	VaultSearch string `json:"vault_search,omitempty"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password,omitempty"`
+	VaultSearch     string `json:"vault_search,omitempty"`
+	CredentialMode  string `json:"credential_mode,omitempty"` // linked | static | search
 }
 
 type SSHSettings struct {
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username,omitempty"`
-	VaultSearch string `json:"vault_search,omitempty"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username,omitempty"`
+	Password       string `json:"password,omitempty"`
+	VaultSearch    string `json:"vault_search,omitempty"`
+	CredentialMode string `json:"credential_mode,omitempty"` // linked | static | search
 }
 
 type VPNSettings struct {

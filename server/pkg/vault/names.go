@@ -2,6 +2,19 @@ package vault
 
 import "strings"
 
+const (
+	CredModeLinked = "linked"
+	CredModeStatic = "static"
+	CredModeSearch = "search"
+)
+
+// NormalizeVaultName strips RDM-style # prefixes for matching (#ARCNET_SSH ≡ ARCNET_SSH).
+func NormalizeVaultName(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "#")
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 // VaultNameCandidates returns lookup keys for RDM-style names (#ARCNET_SSH).
 func VaultNameCandidates(q string) []string {
 	q = strings.TrimSpace(q)
@@ -20,34 +33,43 @@ func VaultNameCandidates(q string) []string {
 }
 
 func matchHit(hits []Hit, want string) *Hit {
-	lower := strings.ToLower(strings.TrimSpace(want))
-	if lower == "" {
+	wantN := NormalizeVaultName(want)
+	if wantN == "" {
 		return nil
 	}
-	var partial *Hit
+	var prefix, partial *Hit
 	for i := range hits {
 		h := hits[i]
-		name := strings.ToLower(h.Name)
-		if name == lower {
-			return &h
+		name := NormalizeVaultName(h.Name)
+		if name == wantN {
+			cp := h
+			return &cp
 		}
-		if partial == nil && (strings.Contains(name, lower) || strings.Contains(lower, name)) {
+		if prefix == nil && strings.HasPrefix(name, wantN) {
+			cp := h
+			prefix = &cp
+		}
+		if partial == nil && (strings.Contains(name, wantN) || strings.Contains(wantN, name)) {
 			cp := h
 			partial = &cp
 		}
+	}
+	if prefix != nil {
+		return prefix
 	}
 	return partial
 }
 
 func (c *Client) FindLoginByName(name string) *Hit {
-	if c == nil || !c.Unlocked() {
+	if c == nil || !c.Unlocked() || strings.TrimSpace(name) == "" {
 		return nil
 	}
+	hits := c.SearchAll(name)
+	if h := matchHit(hits, name); h != nil {
+		return h
+	}
 	for _, key := range VaultNameCandidates(name) {
-		if h := matchHit(c.SearchPersonal(key), key); h != nil {
-			return h
-		}
-		if h := matchHit(c.SearchShared(key), key); h != nil {
+		if h := matchHit(c.SearchAll(key), key); h != nil {
 			return h
 		}
 	}

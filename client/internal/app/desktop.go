@@ -491,6 +491,10 @@ func (d *DesktopApp) SyncNow(ctx context.Context) error {
 	if d.SyncEngine == nil || d.SyncEngine.Token == "" {
 		return fmt.Errorf("not connected to a server")
 	}
+	if err := d.flushOutbox(ctx); err != nil {
+		log.Printf("outbox push: %v", err)
+		return err
+	}
 	since := time.Time{}
 	if d.lastSync != nil && !d.catalogNeedsFullPull(ctx) {
 		since = *d.lastSync
@@ -541,21 +545,31 @@ func (d *DesktopApp) SyncNow(ctx context.Context) error {
 		_, _ = d.Cache.DB.Exec(`INSERT OR REPLACE INTO cached_items (id,payload,updated_at) VALUES (?,?,?)`,
 			item.ID, string(b), item.UpdatedAt.Format(time.RFC3339))
 	}
-	if entries, err := d.Store.ListItemOutbox(ctx); err == nil && len(entries) > 0 {
-		if err := d.SyncEngine.PushOutbox(ctx, entries); err != nil {
-			log.Printf("outbox push: %v", err)
-		} else {
-			ids := make([]string, 0, len(entries))
-			for _, e := range entries {
-				ids = append(ids, e.ID)
-			}
-			_ = d.Store.ClearItemOutbox(ctx, ids)
-		}
+	if err := d.flushOutbox(ctx); err != nil {
+		log.Printf("outbox push: %v", err)
 	}
 	if err := d.syncEncryptedVault(ctx); err != nil {
 		log.Printf("vault snapshot sync: %v", err)
 	}
 	return nil
+}
+
+func (d *DesktopApp) flushOutbox(ctx context.Context) error {
+	if d.SyncEngine == nil || d.SyncEngine.Token == "" {
+		return nil
+	}
+	entries, err := d.Store.ListItemOutbox(ctx)
+	if err != nil || len(entries) == 0 {
+		return err
+	}
+	if err := d.SyncEngine.PushOutbox(ctx, entries); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.ID)
+	}
+	return d.Store.ClearItemOutbox(ctx, ids)
 }
 
 func (d *DesktopApp) currentUserID(ctx context.Context) string {
@@ -758,51 +772,12 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func itemVaultSearch(item *models.Item) string {
-	var raw map[string]interface{}
-	_ = json.Unmarshal(item.Settings, &raw)
-	if raw == nil {
-		return ""
-	}
-	if s, ok := raw["vault_search"].(string); ok {
-		return strings.TrimSpace(s)
-	}
-	return ""
-}
-
 func (d *DesktopApp) resolveVaultLogin(item *models.Item) (user, pass string, err error) {
-	q := itemVaultSearch(item)
-	if q != "" {
-		if d.vault == nil || !d.vault.Unlocked() {
-			return "", "", fmt.Errorf("unlock the vault to use %s", q)
-		}
-		hit := d.vault.FindLoginByName(q)
-		if hit == nil {
-			return "", "", fmt.Errorf("vault entry %s not found - check Shared or Private vault name", q)
-		}
-		u, p, derr := d.vault.DecryptLogin(hit.ID)
-		if derr != nil {
-			return "", "", fmt.Errorf("decrypt %s: %w", q, derr)
-		}
-		return u, p, nil
-	}
-	if d.vault == nil || !d.vault.Unlocked() {
-		return "", "", nil
-	}
-	if item.CredentialCipherID != nil && *item.CredentialCipherID != "" {
-		if u, p, err := d.vault.DecryptLogin(*item.CredentialCipherID); err == nil {
-			return u, p, nil
-		}
-	}
-	if hit := d.vault.FindLoginByName(item.Name); hit != nil {
-		if u, p, err := d.vault.DecryptLogin(hit.ID); err == nil {
-			return u, p, nil
-		}
-	}
-	return "", "", nil
+	return vault.ResolveLogin(d.vault, item.Settings, item.CredentialCipherID, item.Name)
 }
 
 func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, error) {
+	d.EnsureVaultUnlocked(ctx)
 	item, err := d.Store.GetItem(ctx, itemID)
 	if err != nil {
 		return "", err
@@ -848,7 +823,7 @@ func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, er
 			sessErr = rerr
 			break
 		}
-		if settings.Username == "" && user != "" {
+		if user != "" {
 			settings.Username = user
 		}
 		if err := vpn.HealthCheck(settings.Host, settings.Port, 5*time.Second); err != nil {
@@ -869,14 +844,14 @@ func (d *DesktopApp) openEmbeddedSSH(item *models.Item) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if settings.Username == "" {
+	if user != "" {
 		settings.Username = user
 	}
 	if settings.Host == "" {
 		return "", fmt.Errorf("SSH host is empty")
 	}
 	if settings.Username == "" {
-		return "", fmt.Errorf("no SSH username - link a vault entry (e.g. #ARCNET_SSH) or set username")
+		return "", fmt.Errorf("no SSH username — link a vault login, search by name, or set static credentials")
 	}
 	if d.termHub == nil {
 		return "", fmt.Errorf("embedded SSH is not available")

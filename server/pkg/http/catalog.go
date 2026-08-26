@@ -55,15 +55,15 @@ func (h *Handlers) fillSidebar(ctx context.Context, data *templates.ShellData) {
 	}
 	data.CatalogPrivate = catalogIsPrivate(data.ActiveNav)
 	data.CatalogOrgID = orgs[0].ID
+	if claims := claimsFrom(ctx); claims != nil {
+		_, _ = h.ensurePrivateRoot(ctx, claims.UserID)
+	}
 	var folders []models.Folder
 	var items []models.Item
 	folderBase, itemBase := "/folders", "/items"
 	if data.CatalogPrivate {
 		claims := claimsFrom(ctx)
 		if claims == nil {
-			return
-		}
-		if _, err := h.ensurePrivateRoot(ctx, claims.UserID); err != nil {
 			return
 		}
 		folders, _ = h.store.ListPrivateFolders(ctx, orgs[0].ID, claims.UserID)

@@ -35,11 +35,13 @@ type Store interface {
 	// Folders
 	ListFolders(ctx context.Context, orgID string) ([]models.Folder, error)
 	ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error)
+	EnsurePrivateRoot(ctx context.Context, orgID, userID string) (*models.Folder, error)
 	GetFolder(ctx context.Context, id string) (*models.Folder, error)
 	CreateFolder(ctx context.Context, f *models.Folder) error
 	UpdateFolder(ctx context.Context, f *models.Folder) error
 	ReplaceFolder(ctx context.Context, f *models.Folder) error
 	DeleteFolder(ctx context.Context, id string) error
+	DeleteFolderTree(ctx context.Context, id string) error
 
 	// ACL
 	GetFolderACL(ctx context.Context, folderID string) ([]models.FolderACL, error)

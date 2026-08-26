@@ -216,3 +216,184 @@ func TestFlushItemOutboxNoDeadlock(t *testing.T) {
 	}
 	_ = user
 }
+
+func TestEnsurePrivateRootMergesDuplicates(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "priv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	empty := &models.Folder{
+		ID: "empty-root", OrgID: orgs[0].ID, OwnerUserID: &user.ID, Name: "Private",
+		IconKind: models.IconKindLucide, IconRef: "lock", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	full := &models.Folder{
+		ID: "full-root", OrgID: orgs[0].ID, OwnerUserID: &user.ID, Name: "Private",
+		IconKind: models.IconKindLucide, IconRef: "lock", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateFolder(context.Background(), empty); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateFolder(context.Background(), full); err != nil {
+		t.Fatal(err)
+	}
+	pid := full.ID
+	child := &models.Folder{
+		ID: "pws", OrgID: orgs[0].ID, OwnerUserID: &user.ID, ParentID: &pid, Name: "PWs",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateFolder(context.Background(), child); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: "cred", OrgID: orgs[0].ID, OwnerUserID: &user.ID, FolderID: full.ID,
+		Name: "#ARCNET_SSH", Type: models.ItemTypeCredential, Settings: []byte(`{}`),
+		VPNMode: models.VPNModeNone, RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.EnsurePrivateRoot(context.Background(), orgs[0].ID, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.ID != "full-root" {
+		t.Fatalf("canonical root %s", root.ID)
+	}
+	if _, err := st.GetFolder(context.Background(), "empty-root"); err == nil {
+		t.Fatal("empty duplicate root should be merged away")
+	}
+	got, err := st.GetFolder(context.Background(), "pws")
+	if err != nil || got.ParentID == nil || *got.ParentID != "full-root" {
+		t.Fatalf("child parent %+v %v", got, err)
+	}
+	it, err := st.GetItem(context.Background(), "cred")
+	if err != nil || it.FolderID != "full-root" {
+		t.Fatalf("item folder %+v %v", it, err)
+	}
+}
+
+func TestFlushItemOutboxRemapsMissingPrivateFolder(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "flush-priv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	item := models.Item{
+		ID: "arcnet", OrgID: orgs[0].ID, OwnerUserID: &user.ID, FolderID: "missing-local-root",
+		Name: "#ARCNET_SSH", Type: models.ItemTypeCredential, Settings: []byte(`{}`),
+		VPNMode: models.VPNModeNone, RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	payload, _ := json.Marshal(item)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := st.FlushItemOutbox(ctx, []models.ItemOutboxEntry{
+		{ID: "e-item", ItemID: item.ID, Operation: "item.upsert", Payload: payload, CreatedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetItem(context.Background(), item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := st.EnsurePrivateRoot(context.Background(), orgs[0].ID, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderID != root.ID {
+		t.Fatalf("item folder %s want private root %s", got.FolderID, root.ID)
+	}
+}
+
+func TestDeleteFolderTreeRecursive(t *testing.T) {
+	dir := t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "deltree.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	folders, err := st.ListFolders(context.Background(), orgs[0].ID)
+	if err != nil || len(folders) == 0 {
+		t.Fatal(err)
+	}
+	rootID := folders[0].ID
+	now := user.CreatedAt
+	parentID := rootID
+	midID := "mid-folder"
+	leafID := "leaf-folder"
+	if err := st.CreateFolder(context.Background(), &models.Folder{
+		ID: midID, OrgID: orgs[0].ID, ParentID: &parentID, Name: "Kunden",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mid := midID
+	if err := st.CreateFolder(context.Background(), &models.Folder{
+		ID: leafID, OrgID: orgs[0].ID, ParentID: &mid, Name: "Nested",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: "item-mid", OrgID: orgs[0].ID, FolderID: midID, Name: "Mid SSH",
+		Type: models.ItemTypeSSH, Settings: []byte(`{}`), VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: "item-leaf", OrgID: orgs[0].ID, FolderID: leafID, Name: "Leaf RDP",
+		Type: models.ItemTypeRDP, Settings: []byte(`{}`), VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteFolderTree(context.Background(), midID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetFolder(context.Background(), midID); err == nil {
+		t.Fatal("mid folder still present")
+	}
+	if _, err := st.GetFolder(context.Background(), leafID); err == nil {
+		t.Fatal("leaf folder still present")
+	}
+	if _, err := st.GetItem(context.Background(), "item-mid"); err == nil {
+		t.Fatal("mid item still present")
+	}
+	if _, err := st.GetItem(context.Background(), "item-leaf"); err == nil {
+		t.Fatal("leaf item still present")
+	}
+	if _, err := st.GetFolder(context.Background(), rootID); err != nil {
+		t.Fatal("root folder was deleted")
+	}
+}

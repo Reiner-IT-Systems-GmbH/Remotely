@@ -23,7 +23,7 @@ func ApplySyncDelta(ctx context.Context, st Store, delta *models.SyncDelta) erro
 			return err
 		}
 	}
-	for _, folder := range orderFolders(delta.Folders) {
+	for _, folder := range OrderFolders(delta.Folders) {
 		f := folder
 		if err := st.ReplaceFolder(ctx, &f); err != nil {
 			return err
@@ -38,7 +38,7 @@ func ApplySyncDelta(ctx context.Context, st Store, delta *models.SyncDelta) erro
 	return nil
 }
 
-func orderFolders(in []models.Folder) []models.Folder {
+func OrderFolders(in []models.Folder) []models.Folder {
 	ids := make(map[string]struct{}, len(in))
 	for _, f := range in {
 		ids[f.ID] = struct{}{}

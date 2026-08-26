@@ -29,27 +29,7 @@ func (h *Handlers) ensurePrivateRoot(ctx context.Context, userID string) (*model
 	if err != nil || len(orgs) == 0 {
 		return nil, fmt.Errorf("no organization configured")
 	}
-	orgID := orgs[0].ID
-	folders, err := h.store.ListPrivateFolders(ctx, orgID, userID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range folders {
-		f := folders[i]
-		if f.ParentID == nil || *f.ParentID == "" {
-			return &folders[i], nil
-		}
-	}
-	now := time.Now().UTC()
-	root := &models.Folder{
-		ID: uuid.NewString(), OrgID: orgID, OwnerUserID: &userID,
-		Name: "Private", IconKind: models.IconKindLucide, IconRef: "lock",
-		VPNMode: models.VPNModeInherit, RowVersion: 1, UpdatedAt: now, CreatedAt: now,
-	}
-	if err := h.store.CreateFolder(ctx, root); err != nil {
-		return nil, err
-	}
-	return root, nil
+	return h.store.EnsurePrivateRoot(ctx, orgs[0].ID, userID)
 }
 
 func (h *Handlers) PrivateVaultRoot(w http.ResponseWriter, r *http.Request) {
@@ -199,15 +179,16 @@ func (h *Handlers) PrivateCreateItem(w http.ResponseWriter, r *http.Request) {
 	item.RowVersion = 1
 	item.UpdatedAt = now
 	item.CreatedAt = now
+	if err := h.store.CreateItem(r.Context(), item); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
 	if h.caps().Offline {
 		entry := &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: item.ID, Operation: "create",
+			ID: uuid.NewString(), ItemID: item.ID, Operation: "item.upsert",
 			Payload: mustJSON(item), CreatedAt: now,
 		}
 		_ = h.store.EnqueueItemOutbox(r.Context(), entry)
-	} else if err := h.store.CreateItem(r.Context(), item); err != nil {
-		http.Error(w, err.Error(), 500)
-		return
 	}
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.create.private", item.ID, item.Name, "")
 	http.Redirect(w, r, "/vault/folders/"+item.FolderID, http.StatusSeeOther)
@@ -237,6 +218,9 @@ func (h *Handlers) PrivateUpdateItem(w http.ResponseWriter, r *http.Request) {
 	next.CreatedAt = existing.CreatedAt
 	if existing.Type == models.ItemTypeVPN && next.Type == models.ItemTypeVPN {
 		next.Settings = mergeVPNSecrets(existing.Settings, next.Settings)
+	}
+	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH {
+		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
 	if (existing.Type == models.ItemTypeCredential || existing.Type == models.ItemTypeSync) && string(next.Settings) == "{}" {
 		next.Type = existing.Type
