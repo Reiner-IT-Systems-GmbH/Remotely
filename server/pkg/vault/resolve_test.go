@@ -2,6 +2,7 @@ package vault
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/rhw/remotely/server/pkg/models"
@@ -135,6 +136,23 @@ func TestResolveSecretCompanionUser(t *testing.T) {
 	sec, err := ResolveSecret(nil, []byte(`{"vault_search":"#ARCNET_SSH"}`), nil, "hv", items)
 	if err != nil || sec.PrivateKey != "KEY" || sec.Username != "arcnet" || sec.Password != "pw" {
 		t.Fatalf("%+v %v", sec, err)
+	}
+}
+
+func TestResolveSecretCatalogCredentialEmpty(t *testing.T) {
+	items := []models.Item{{
+		ID: "k1", Name: "#ARCNET_SSH", Type: models.ItemTypeCredential,
+		Settings: []byte(`{"kind":"ssh_key","public_key":"ssh-ed25519 AAAA"}`),
+	}}
+	_, err := ResolveSecret(nil, []byte(`{"vault_search":"#ARCNET_SSH"}`), nil, "hv", items)
+	if err == nil || !strings.Contains(err.Error(), `catalog credential "#ARCNET_SSH"`) || !strings.Contains(err.Error(), "private key") {
+		t.Fatalf("empty catalog ssh cred: %v", err)
+	}
+	key := make([]byte, 64)
+	c := &Client{unlocked: true, userKey: key}
+	_, err = ResolveSecret(c, []byte(`{"vault_search":"#ARCNET_SSH"}`), nil, "hv", items)
+	if err == nil || !strings.Contains(err.Error(), "no matching vault login") {
+		t.Fatalf("unlocked empty catalog: %v", err)
 	}
 }
 

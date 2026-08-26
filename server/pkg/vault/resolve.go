@@ -27,7 +27,7 @@ type Secret struct {
 	Passphrase string
 }
 
-func (s Secret) empty() bool {
+func (s Secret) Empty() bool {
 	return strings.TrimSpace(s.Username) == "" && strings.TrimSpace(s.Password) == "" && strings.TrimSpace(s.PrivateKey) == ""
 }
 
@@ -119,16 +119,50 @@ func ResolveSecret(c *Client, settings json.RawMessage, cipherID *string, itemNa
 			}
 		}
 		if it := FindCatalogCredential(catalog, q); it != nil {
-			sec := SecretFromSettings(it.Settings)
-			if !sec.empty() {
+			sec := secretFromCatalogCredential(c, it)
+			if !sec.Empty() {
 				return fillCompanionUser(sec, c, catalog, q), nil
 			}
+			return Secret{}, catalogCredentialEmptyError(it, c)
 		}
 		if c == nil || !c.Unlocked() {
 			return Secret{}, fmt.Errorf("unlock the vault to search for %s", q)
 		}
-		return Secret{}, fmt.Errorf("no vault login matching %q (searched Private and Shared)", q)
+		return Secret{}, fmt.Errorf("no vault login matching %q (searched Private and Shared, then catalog credentials)", q)
 	}
+}
+
+func secretFromCatalogCredential(c *Client, it *models.Item) Secret {
+	sec := SecretFromSettings(it.Settings)
+	if !sec.Empty() {
+		return sec
+	}
+	if c == nil || !c.Unlocked() || it.CredentialCipherID == nil {
+		return sec
+	}
+	id := strings.TrimSpace(*it.CredentialCipherID)
+	if id == "" {
+		return sec
+	}
+	linked, err := c.DecryptSecret(id)
+	if err != nil {
+		return sec
+	}
+	return linked
+}
+
+func catalogCredentialEmptyError(it *models.Item, c *Client) error {
+	missing := "username, password, or private key"
+	var cs models.CredentialSettings
+	_ = json.Unmarshal(it.Settings, &cs)
+	if cs.Kind == models.CredKindSSHKey || strings.TrimSpace(cs.PublicKey) != "" {
+		missing = "private key"
+	}
+	vaultHint := "no matching vault login in Private or Shared"
+	if c == nil || !c.Unlocked() {
+		vaultHint = "unlock the vault to also search Private and Shared"
+	}
+	return fmt.Errorf("catalog credential %q has no %s; %s", it.Name, missing, vaultHint)
 }
 
 // FindCatalogCredential matches a reusable credential entry by RDM-style name.

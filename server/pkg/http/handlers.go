@@ -238,7 +238,11 @@ func (h *Handlers) ImportRDM(w http.ResponseWriter, r *http.Request) {
 	} else {
 		page.Vault = "Shared"
 	}
-	h.renderShell(r, "Import", "settings", templates.RenderToString(templates.ImportResult(page)), "", "").Render(r.Context(), w)
+	nav := "catalog"
+	if target == "private" {
+		nav = "vault"
+	}
+	h.renderShell(r, "Import", nav, templates.RenderToString(templates.ImportResult(page)), "", "").Render(r.Context(), w)
 }
 
 func (h *Handlers) enqueueImport(ctx context.Context, plan rdmimport.Plan) {
@@ -791,6 +795,8 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 			var cs models.CredentialSettings
 			_ = json.Unmarshal(it.Settings, &cs)
 			switch {
+			case vault.SecretFromSettings(it.Settings).Empty():
+				row.Host = "no secrets"
 			case cs.Username != "":
 				row.Host = cs.Username
 			case cs.Kind == models.CredKindSSHKey || cs.PublicKey != "" || cs.PrivateKey != "":

@@ -7,6 +7,7 @@ import (
 
 	"github.com/rhw/remotely/server/pkg/connect"
 	"github.com/rhw/remotely/server/pkg/models"
+	"github.com/rhw/remotely/server/web/templates"
 )
 
 func TestCatalogTreeIncludesItems(t *testing.T) {
@@ -147,6 +148,58 @@ func TestCatalogRootFolderPrivate(t *testing.T) {
 	got := catalogRootFolder(folders)
 	if got == nil || got.ID != "p" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestCatalogTreePromotesOrphans(t *testing.T) {
+	root := "conn"
+	missing := "other-pool"
+	folders := []models.Folder{
+		{ID: root, Name: "Connections"},
+		{ID: "kunden", Name: "Kunden", ParentID: connect.OptionalID(missing)},
+	}
+	items := []models.Item{
+		{ID: "dc", FolderID: "kunden", Name: "DC", Type: models.ItemTypeRDP},
+		{ID: "loose", FolderID: "gone", Name: "Jump", Type: models.ItemTypeSSH},
+	}
+	tree := catalogTree(folders, items, "kunden", "", "/folders", "/items")
+	var kunden, jump bool
+	var walk func([]templates.CatalogNode)
+	walk = func(nodes []templates.CatalogNode) {
+		for _, n := range nodes {
+			if n.ID == "kunden" {
+				kunden = true
+				if len(n.Children) != 1 || n.Children[0].ID != "dc" {
+					t.Fatalf("kunden children %+v", n.Children)
+				}
+			}
+			if n.ID == "loose" {
+				jump = true
+			}
+			walk(n.Children)
+		}
+	}
+	walk(tree)
+	if !kunden {
+		t.Fatalf("orphan folder missing: %+v", tree)
+	}
+	if !jump {
+		t.Fatalf("loose item missing: %+v", tree)
+	}
+}
+
+func TestUnwrapKeepsNestedPrivateFolder(t *testing.T) {
+	c, p, k := "c", "p", "k"
+	tree := catalogTree([]models.Folder{
+		{ID: c, Name: "Connections"},
+		{ID: p, Name: "Private", ParentID: connect.OptionalID(c)},
+		{ID: k, Name: "Kunden", ParentID: connect.OptionalID(p)},
+	}, nil, k, "", "/folders", "/items")
+	if len(tree) != 1 || tree[0].Name != "Private" {
+		t.Fatalf("nested Private should stay visible, got %+v", tree)
+	}
+	if len(tree[0].Children) != 1 || tree[0].Children[0].Name != "Kunden" {
+		t.Fatalf("kunden under Private %+v", tree[0].Children)
 	}
 }
 

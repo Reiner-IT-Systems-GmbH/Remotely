@@ -55,9 +55,6 @@ func (h *Handlers) fillSidebar(ctx context.Context, data *templates.ShellData) {
 	}
 	data.CatalogPrivate = catalogIsPrivate(data.ActiveNav)
 	data.CatalogOrgID = orgs[0].ID
-	if claims := claimsFrom(ctx); claims != nil {
-		_, _ = h.ensurePrivateRoot(ctx, claims.UserID)
-	}
 	var folders []models.Folder
 	var items []models.Item
 	folderBase, itemBase := "/folders", "/items"
@@ -66,6 +63,7 @@ func (h *Handlers) fillSidebar(ctx context.Context, data *templates.ShellData) {
 		if claims == nil {
 			return
 		}
+		_, _ = h.ensurePrivateRoot(ctx, claims.UserID)
 		folders, _ = h.store.ListPrivateFolders(ctx, orgs[0].ID, claims.UserID)
 		items, _ = h.store.ListPrivateItemsByUser(ctx, orgs[0].ID, claims.UserID)
 		folders = foldersInScope(folders, true)
@@ -112,10 +110,19 @@ func itemsInScope(items []models.Item, private bool) []models.Item {
 }
 
 func catalogTree(folders []models.Folder, items []models.Item, activeFolder, activeItem, folderBase, itemBase string) []templates.CatalogNode {
+	known := map[string]struct{}{}
+	for _, f := range folders {
+		known[f.ID] = struct{}{}
+	}
 	byParent := map[string][]models.Folder{}
 	var roots []models.Folder
 	for _, f := range folders {
 		if f.ParentID == nil || *f.ParentID == "" {
+			roots = append(roots, f)
+			continue
+		}
+		if _, ok := known[*f.ParentID]; !ok {
+			// Parent is in the other pool (or missing) — keep the folder visible.
 			roots = append(roots, f)
 			continue
 		}
@@ -161,6 +168,15 @@ func catalogTree(folders []models.Folder, items []models.Item, activeFolder, act
 	out := make([]templates.CatalogNode, 0, len(roots))
 	for _, root := range roots {
 		out = append(out, build(root, 0))
+	}
+	for _, it := range items {
+		if _, ok := known[it.FolderID]; ok {
+			continue
+		}
+		out = append(out, templates.CatalogNode{
+			ID: it.ID, Name: it.Name, Href: itemBase + "/" + it.ID, Kind: string(it.Type),
+			Icon: itemIcon(it.Type), Depth: 0, Active: it.ID == activeItem,
+		})
 	}
 	return unwrapCatalogRoot(out)
 }

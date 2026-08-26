@@ -372,11 +372,9 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
       {{end}}
     </div>
     <div class="flex-1 overflow-y-auto min-h-0 py-1 text-sm sidebar-scroll">
-      <template x-if="flat.length === 0">
-        <p class="px-3 py-2 text-xs text-zinc-500">
-          {{if .CatalogPrivate}}No private entries yet.{{else}}{{if .Desktop}}No shared entries yet.{{else}}No connections yet — import a connection export or create folders.{{end}}{{end}}
-        </p>
-      </template>
+      <p class="px-3 py-2 text-xs text-zinc-500" x-show="flat.length === 0">
+        {{if .CatalogPrivate}}No private entries yet.{{else}}{{if .Desktop}}No shared entries yet.{{else}}No connections yet — import a connection export or create folders.{{end}}{{end}}
+      </p>
       <template x-for="row in flat" :key="row.id + '-' + row.depth">
         <div class="px-1">
           <div class="flex items-center gap-0.5 rounded-md group"
@@ -775,17 +773,12 @@ function catalogSidebar(tree) {
     server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
   };
-  function isWrapperFolder(n) {
-    if (!n || n.kind !== 'folder') return false;
-    var name = (n.name || '').trim().toLowerCase();
-    return name === 'connections' || name === 'private';
-  }
   function collectOpen(nodes, open) {
     function walk(list, ancestors) {
       (list || []).forEach(function(n) {
         var path = ancestors.concat([n.id]);
         if (n.kind === 'folder' && open[n.id] === undefined) {
-          open[n.id] = ancestors.length === 0 || isWrapperFolder(n);
+          open[n.id] = ancestors.length === 0;
         }
         if (n.active || (n.children || []).some(function(c) { return c.active; })) {
           path.forEach(function(id) { open[id] = true; });
@@ -802,10 +795,6 @@ function catalogSidebar(tree) {
   }
   function flatten(nodes, open, qq, depth, out) {
     (nodes || []).forEach(function(n) {
-      if (isWrapperFolder(n) && depth === 0) {
-        flatten(n.children || [], open, qq, 0, out);
-        return;
-      }
       if (!nodeMatches(n, qq)) return;
       out.push({
         id: n.id, name: n.name, href: n.href, kind: n.kind, icon: n.icon || 'file',
@@ -1306,6 +1295,7 @@ function catalogSidebar(tree) {
       <h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Item.Name}}</h2>
       {{if eqType .Item.Type "sync"}}<p class="text-sm text-zinc-400 mt-1">Source folder entry for Private vault pulls</p>
       {{else if eqType .Item.Type "credential"}}<p class="text-sm text-zinc-400 mt-1">Reusable username, password, or SSH key for other sessions</p>
+      {{if and (not .Username) (not .HasPassword) (not .HasPrivateKey)}}<p class="text-sm text-amber-300 mt-2">No username, password, or private key saved. Sessions that search this name cannot connect until you add secrets here, or a vault login with the same name. RDM import skips encrypted passwords and keys.</p>{{end}}
       {{else}}<p class="text-sm text-zinc-400 mt-1">{{.VPNLabel}}</p>{{end}}
     </div>
     <div class="flex flex-wrap gap-2">
@@ -1438,6 +1428,7 @@ function catalogSidebar(tree) {
       <input name="notes" value="{{.Notes}}" placeholder="Notes" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <div class="sm:col-span-2 space-y-2" x-show="typ === 'credential'">
         <p class="text-xs uppercase tracking-wider text-zinc-500">Credential</p>
+        <p class="text-xs text-zinc-500">Sessions search this name at connect time. RDM import keeps public keys only — paste the private key or password here.</p>
         <select name="cred_kind" x-model="credKind" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential'">
           <option value="password" {{if eq .CredKind "password"}}selected{{end}}>Username + password</option>
           <option value="ssh_key" {{if eq .CredKind "ssh_key"}}selected{{end}}>SSH key</option>
