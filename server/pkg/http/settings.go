@@ -2,9 +2,19 @@ package http
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/rhw/remotely/server/web/templates"
 )
+
+func firstQuery(r *http.Request, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(r.URL.Query().Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
 
 func (h *Handlers) SettingsPage(w http.ResponseWriter, r *http.Request) {
 	page := templates.SettingsPage{
@@ -25,12 +35,17 @@ func (h *Handlers) SettingsPage(w http.ResponseWriter, r *http.Request) {
 			}
 			page.Datasources = templates.DatasourcesData{
 				Items: items, Embedded: true,
-				Error: r.URL.Query().Get("ds_error"), Notice: r.URL.Query().Get("ds_ok"),
+				Error:  firstQuery(r, "ds_error", "error"),
+				Notice: firstQuery(r, "ds_ok", "ok"),
 			}
-			for _, it := range items {
-				if it.Active && !it.Unlocked {
-					page.Datasources.AutoUnlockID = it.ID
-					break
+			if unlock := strings.TrimSpace(r.URL.Query().Get("unlock")); unlock != "" {
+				page.Datasources.AutoUnlockID = unlock
+			} else {
+				for _, it := range items {
+					if it.Active && !it.Unlocked {
+						page.Datasources.AutoUnlockID = it.ID
+						break
+					}
 				}
 			}
 		}

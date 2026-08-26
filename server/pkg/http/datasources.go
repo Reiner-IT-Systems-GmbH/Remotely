@@ -58,14 +58,22 @@ func (h *Handlers) DatasourcesPage(w http.ResponseWriter, r *http.Request) {
 		items[i].Active = items[i].ID == active
 	}
 	data := templates.DatasourcesData{Items: items, Error: r.URL.Query().Get("error"), Notice: r.URL.Query().Get("ok")}
-	for _, it := range items {
-		if it.Active && !it.Unlocked {
-			data.AutoUnlockID = it.ID
-			break
+	if unlock := strings.TrimSpace(r.URL.Query().Get("unlock")); unlock != "" {
+		data.AutoUnlockID = unlock
+	} else {
+		for _, it := range items {
+			if it.Active && !it.Unlocked {
+				data.AutoUnlockID = it.ID
+				break
+			}
 		}
 	}
 	if claims := h.optionalClaims(r); claims != nil {
-		http.Redirect(w, r, "/settings#datasource", http.StatusSeeOther)
+		dest := "/settings#datasource"
+		if raw := r.URL.RawQuery; raw != "" {
+			dest = "/settings?" + raw + "#datasource"
+		}
+		http.Redirect(w, r, dest, http.StatusSeeOther)
 		return
 	}
 	templates.DatasourcesPage(data).Render(r.Context(), w)
@@ -125,12 +133,12 @@ func (h *Handlers) DatasourceConnect(w http.ResponseWriter, r *http.Request) {
 		err = h.datasources.Connect(r.Context(), id, password, totp)
 	}
 	if err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, h.datasourceResultURL(r, id, err.Error(), ""), http.StatusSeeOther)
 		return
 	}
 	items, _, err := h.datasources.List()
 	if err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, h.datasourceResultURL(r, id, err.Error(), ""), http.StatusSeeOther)
 		return
 	}
 	var email string
@@ -141,12 +149,12 @@ func (h *Handlers) DatasourceConnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if password == "" {
-		http.Redirect(w, r, "/datasources?error="+urlQuery("password required for local session"), http.StatusSeeOther)
+		http.Redirect(w, r, h.datasourceResultURL(r, id, "password required for local session", ""), http.StatusSeeOther)
 		return
 	}
 	token, user, err := h.auth.Login(r.Context(), email, password, "")
 	if err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery("local session: "+err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, h.datasourceResultURL(r, id, "local session: "+err.Error(), ""), http.StatusSeeOther)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "remotely_token", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 86400})
@@ -166,7 +174,7 @@ func (h *Handlers) DatasourceActivate(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.datasources.Activate != nil {
 		if err := h.datasources.Activate(r.Context(), id); err != nil {
-			http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+			http.Redirect(w, r, h.datasourceResultURL(r, id, err.Error(), ""), http.StatusSeeOther)
 			return
 		}
 	}
@@ -224,4 +232,33 @@ func urlQuery(s string) string {
 		s = s[:700]
 	}
 	return url.QueryEscape(s)
+}
+
+// datasourceResultURL keeps unlock errors on the page the user actually sees.
+// /datasources immediately redirects signed-in users to Settings, so a bare
+// /datasources?error=… would drop the message.
+func (h *Handlers) datasourceResultURL(r *http.Request, id, errMsg, okMsg string) string {
+	base := "/datasources"
+	hash := ""
+	if r != nil && h.optionalClaims(r) != nil {
+		base = "/settings"
+		hash = "#datasource"
+	}
+	q := url.Values{}
+	if errMsg != "" {
+		if len(errMsg) > 700 {
+			errMsg = errMsg[:700]
+		}
+		q.Set("error", errMsg)
+	}
+	if okMsg != "" {
+		q.Set("ok", okMsg)
+	}
+	if id != "" && errMsg != "" {
+		q.Set("unlock", id)
+	}
+	if enc := q.Encode(); enc != "" {
+		base += "?" + enc
+	}
+	return base + hash
 }

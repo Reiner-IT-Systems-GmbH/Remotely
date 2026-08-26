@@ -707,7 +707,29 @@ function catalogSidebar(tree) {
 <div class="w-full max-w-5xl">{{template "datasources_body" .}}</div>
 </body></html>{{end}}
 
-{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}' }">
+{{define "busy_overlay"}}
+<div x-show="busy" x-cloak class="fixed inset-0 z-[80] bg-zinc-950/75 backdrop-blur-[2px] flex items-center justify-center p-4">
+  <div class="flex flex-col items-center gap-3 px-6 py-5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl max-w-sm text-center">
+    <svg class="animate-spin h-8 w-8 text-emerald-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"/>
+      <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"/>
+    </svg>
+    <p class="text-sm font-medium text-zinc-100" x-text="busyLabel">Working…</p>
+    <p class="text-xs text-zinc-500">Please wait — this can take a minute on a large catalog.</p>
+  </div>
+</div>
+{{end}}
+
+{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}', busy: false, busyLabel: 'Working…' }"
+  @submit.capture="
+    const act = $event.target.getAttribute('action') || '';
+    const offline = $event.submitter && $event.submitter.getAttribute('name') === 'offline';
+    let label = '';
+    if (act.includes('/connect')) { label = offline ? 'Opening offline catalog…' : 'Unlocking… signing in and syncing catalog'; }
+    else if (act.includes('/sync')) { label = 'Syncing catalog…'; }
+    if (label) { const t = label; setTimeout(() => { busy = true; busyLabel = t }, 0); }
+  ">
+  {{template "busy_overlay"}}
   {{if not .Embedded}}
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
@@ -716,7 +738,7 @@ function catalogSidebar(tree) {
     </div>
   </div>
   {{end}}
-  {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded-lg px-3 py-2">{{.Error}}</p>{{end}}
+  {{if .Error}}<p class="text-red-300 text-sm bg-red-950/50 border border-red-800 rounded-lg px-3 py-2 whitespace-pre-wrap">{{.Error}}</p>{{end}}
   {{if .Notice}}<p class="text-emerald-400 text-sm bg-emerald-950/30 border border-emerald-900/40 rounded-lg px-3 py-2">{{.Notice}}</p>{{end}}
 
   <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/40 overflow-hidden">
@@ -769,7 +791,9 @@ function catalogSidebar(tree) {
           </tr>
           <tr x-show="unlockId === '{{.ID}}'" x-cloak class="bg-zinc-950/60">
             <td colspan="6" class="px-4 py-4 border-t border-zinc-800/40">
-              <form method="POST" action="/datasources/{{.ID}}/connect" class="flex flex-col lg:flex-row lg:items-end gap-3">
+              <form method="POST" action="/datasources/{{.ID}}/connect" class="flex flex-col gap-3">
+                {{if $.Error}}<p class="text-red-300 text-sm bg-red-950/40 border border-red-800/80 rounded-lg px-3 py-2 whitespace-pre-wrap">{{$.Error}}</p>{{end}}
+                <div class="flex flex-col lg:flex-row lg:items-end gap-3">
                 <div class="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 min-w-0">
                   <input name="password" type="password" placeholder="Datasource password" required autofocus
                     class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
@@ -780,6 +804,7 @@ function catalogSidebar(tree) {
                   <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Unlock</button>
                   <button type="submit" name="offline" value="1" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Offline</button>
                   <button type="button" @click="unlockId=''" class="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-300">Cancel</button>
+                </div>
                 </div>
               </form>
             </td>
@@ -983,7 +1008,7 @@ function catalogSidebar(tree) {
       <input name="url" type="url" value="{{.VaultURL}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.SyncEmail}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="password" type="password" placeholder="Vaultwarden master password" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <button class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
+      <button :disabled="busy" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
     </form>
   </div>
   {{end}}
@@ -1124,7 +1149,9 @@ function catalogSidebar(tree) {
 </button>
 {{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No personal logins match.</p>{{end}}{{end}}{{end}}
 
-{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false }">
+{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false, busy: false, busyLabel: 'Syncing vault…' }"
+  @submit.capture="if (($event.target.getAttribute('action') || '').includes('bitwarden-sync')) { setTimeout(() => { busy = true; busyLabel = 'Syncing from Vaultwarden…' }, 0); }">
+  {{template "busy_overlay"}}
   <div class="flex items-start justify-between gap-4">
     <div>
       <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if .Shared}}Organization · shared{{else}}Personal · private{{end}}</p>
@@ -1163,7 +1190,7 @@ function catalogSidebar(tree) {
       <input name="url" type="url" value="{{.URL}}" placeholder="https://vault.example.com" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.Email}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="password" type="password" placeholder="Vaultwarden master password" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <button class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
+      <button :disabled="busy" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
     </form>
   </div>
   {{end}}
@@ -1215,7 +1242,7 @@ function catalogSidebar(tree) {
 <div class="space-y-3 p-5 rounded-xl bg-amber-950/30 border border-amber-900/50">
   <p class="text-sm text-amber-100">Datasource is locked.</p>
   <p class="text-xs text-amber-200/80">Enter the connection-server password under Datasources to unlock the catalog, Shared vault, and Private vault for this session.</p>
-  <a href="/datasources" class="inline-block text-sm px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">Unlock datasource</a>
+  <a href="/settings#datasource" class="inline-block text-sm px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">Unlock datasource</a>
 </div>
 {{end}}
 {{end}}

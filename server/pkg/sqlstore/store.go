@@ -668,11 +668,9 @@ func (s *Store) EnqueueItemOutbox(ctx context.Context, entry *models.ItemOutboxE
 }
 
 func (s *Store) FlushItemOutbox(ctx context.Context, entries []models.ItemOutboxEntry) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	// Do not BeginTx here: SQLite is limited to one connection (MaxOpenConns=1).
+	// An open transaction would hold that connection while ReplaceFolder/ReplaceItem
+	// wait on the pool — deadlock, client sees /sync/push header timeout.
 	for _, e := range entries {
 		switch e.Operation {
 		case "folder.upsert":
@@ -708,9 +706,11 @@ func (s *Store) FlushItemOutbox(ctx context.Context, entries []models.ItemOutbox
 		default:
 			return fmt.Errorf("unknown operation %s", e.Operation)
 		}
-		_, _ = tx.ExecContext(ctx, `DELETE FROM item_outbox WHERE id=?`, e.ID)
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM item_outbox WHERE id=?`, e.ID); err != nil {
+			return err
+		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) ListItemOutbox(ctx context.Context) ([]models.ItemOutboxEntry, error) {

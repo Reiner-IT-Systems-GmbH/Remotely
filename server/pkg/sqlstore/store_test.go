@@ -2,8 +2,10 @@ package sqlstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rhw/remotely/server/pkg/models"
 	"github.com/rhw/remotely/server/pkg/sqlstore"
@@ -167,4 +169,50 @@ func TestPrivateCatalogIsolatedFromShared(t *testing.T) {
 	if len(privItems) != 1 || privItems[0].ID != "priv-item" {
 		t.Fatalf("private items %+v", privItems)
 	}
+}
+
+func TestFlushItemOutboxNoDeadlock(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "outbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	folder := models.Folder{
+		ID: "flush-f1", OrgID: orgs[0].ID, Name: "Pushed",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	item := models.Item{
+		ID: "flush-i1", OrgID: orgs[0].ID, FolderID: folder.ID, Name: "SSH",
+		Type: models.ItemTypeSSH, Settings: []byte(`{}`), VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	fb, _ := json.Marshal(folder)
+	ib, _ := json.Marshal(item)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := st.FlushItemOutbox(ctx, []models.ItemOutboxEntry{
+		{ID: "e1", ItemID: folder.ID, Operation: "folder.upsert", Payload: fb, CreatedAt: now},
+		{ID: "e2", ItemID: item.ID, Operation: "item.upsert", Payload: ib, CreatedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetFolder(context.Background(), folder.ID)
+	if err != nil || got.Name != "Pushed" {
+		t.Fatalf("folder %+v %v", got, err)
+	}
+	it, err := st.GetItem(context.Background(), item.ID)
+	if err != nil || it.Name != "SSH" {
+		t.Fatalf("item %+v %v", it, err)
+	}
+	_ = user
 }
