@@ -165,6 +165,40 @@ func catalogCredentialEmptyError(it *models.Item, c *Client) error {
 	return fmt.Errorf("catalog credential %q has no %s; %s", it.Name, missing, vaultHint)
 }
 
+// CatalogCredentialHits lists catalog credential entries matching q for the picker.
+// Local catalog only — does not require an unlocked vault or a reachable server.
+func CatalogCredentialHits(items []models.Item, q string) []Hit {
+	want := NormalizeVaultName(q)
+	if want == "" {
+		return nil
+	}
+	var out []Hit
+	for i := range items {
+		it := items[i]
+		if it.Type != models.ItemTypeCredential {
+			continue
+		}
+		n := NormalizeVaultName(it.Name)
+		if n != want && !strings.Contains(n, want) && !strings.HasPrefix(n, want) {
+			continue
+		}
+		sec := SecretFromSettings(it.Settings)
+		kind := "login"
+		var cs models.CredentialSettings
+		_ = json.Unmarshal(it.Settings, &cs)
+		if cs.Kind == models.CredKindSSHKey || sec.PrivateKey != "" || strings.TrimSpace(cs.PublicKey) != "" {
+			kind = "ssh_key"
+		}
+		out = append(out, Hit{
+			ID: it.ID, Name: it.Name, Username: sec.Username, Source: "catalog", Kind: kind,
+		})
+		if len(out) >= 50 {
+			break
+		}
+	}
+	return out
+}
+
 // FindCatalogCredential matches a reusable credential entry by RDM-style name.
 func FindCatalogCredential(items []models.Item, name string) *models.Item {
 	want := NormalizeVaultName(name)

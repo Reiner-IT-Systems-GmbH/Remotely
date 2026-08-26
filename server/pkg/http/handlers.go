@@ -1245,16 +1245,18 @@ func (h *Handlers) VaultSearch(w http.ResponseWriter, r *http.Request) {
 	if h.vaultRemote != nil && h.vaultRemote.EnsureUnlocked != nil {
 		h.vaultRemote.EnsureUnlocked(r.Context())
 	}
-	if h.vault == nil || !h.vault.Unlocked() {
-		templates.VaultSearchResults(nil, false).Render(r.Context(), w)
-		return
-	}
 	q := r.URL.Query().Get("q")
 	if q == "" {
 		q = r.URL.Query().Get("vault_search")
 	}
-	hits := h.vault.SearchAll(q)
-	templates.VaultSearchResults(hits, true).Render(r.Context(), w)
+	unlocked := h.vault != nil && h.vault.Unlocked()
+	var hits []vault.Hit
+	if unlocked {
+		hits = h.vault.SearchAll(q)
+	}
+	catalog, _ := h.store.ListItemsSince(r.Context(), time.Time{})
+	hits = append(hits, vault.CatalogCredentialHits(catalog, q)...)
+	templates.VaultSearchResults(hits, unlocked).Render(r.Context(), w)
 }
 
 func (h *Handlers) VaultPage(w http.ResponseWriter, r *http.Request) {

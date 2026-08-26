@@ -139,6 +139,24 @@ func TestResolveSecretCompanionUser(t *testing.T) {
 	}
 }
 
+func TestCatalogCredentialHitsOffline(t *testing.T) {
+	items := []models.Item{
+		{ID: "k1", Name: "#ARCNET_SSH", Type: models.ItemTypeCredential, Settings: []byte(`{"kind":"ssh_key"}`)},
+		{ID: "u1", Name: "#ARCNET_USER", Type: models.ItemTypeCredential, Settings: []byte(`{"kind":"password"}`)},
+		{ID: "s1", Name: "jump", Type: models.ItemTypeSSH, Settings: []byte(`{}`)},
+	}
+	hits := CatalogCredentialHits(items, "#ARCNET")
+	if len(hits) != 2 {
+		t.Fatalf("%+v", hits)
+	}
+	if hits[0].Source != "catalog" || hits[0].Kind != "ssh_key" || hits[0].Name != "#ARCNET_SSH" {
+		t.Fatalf("%+v", hits[0])
+	}
+	if CatalogCredentialHits(items, "") != nil {
+		t.Fatal("empty query should not dump the catalog")
+	}
+}
+
 func TestResolveSecretCatalogCredentialEmpty(t *testing.T) {
 	items := []models.Item{{
 		ID: "k1", Name: "#ARCNET_SSH", Type: models.ItemTypeCredential,

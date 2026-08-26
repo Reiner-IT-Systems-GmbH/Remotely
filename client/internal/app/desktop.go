@@ -111,7 +111,7 @@ func (d *DesktopApp) Capabilities() models.Capabilities {
 		c.VaultUnlocked = d.vault.Unlocked()
 	}
 	if d.ServerURL != "" {
-		c.ServerDown = !d.serverReachable()
+		c.ServerDown = d.cachedServerDown()
 	}
 	return c
 }
@@ -173,26 +173,16 @@ func (d *DesktopApp) expireSessionIfNeeded() {
 }
 
 func (d *DesktopApp) autoUnlockVault(ctx context.Context, email, password string) {
+	if d.unlockVaultLocal(ctx, email, password) {
+		return
+	}
 	if d.vault == nil || password == "" {
 		return
 	}
-	trySnap := func(snap *models.VaultSnapshot) bool {
-		if snap == nil || snap.ProtectedKey == "" {
-			return false
-		}
-		if err := d.vault.UnlockFromSnapshot(snap, password); err != nil {
-			log.Printf("vault snapshot unlock: %v", err)
-			return false
-		}
-		return true
-	}
-	if u, err := d.Store.GetUserByEmail(ctx, email); err == nil && u != nil {
-		if snap, err := d.Store.GetUserVault(ctx, u.ID); err == nil && trySnap(snap) {
-			return
-		}
-	}
 	if remote, err := d.PullRemoteVault(ctx); err == nil && remote != nil && remote.ProtectedKey != "" {
-		if trySnap(remote) {
+		if err := d.vault.UnlockFromSnapshot(remote, password); err != nil {
+			log.Printf("vault snapshot unlock: %v", err)
+		} else {
 			if u, err := d.Store.GetUserByEmail(ctx, email); err == nil && u != nil {
 				remote.UserID = u.ID
 				_ = d.Store.PutUserVault(ctx, remote)
@@ -202,7 +192,6 @@ func (d *DesktopApp) autoUnlockVault(ctx context.Context, email, password string
 	}
 	if d.vault.BaseURL() != "" {
 		if err := d.vault.Unlock(ctx, email, password); err == nil {
-			// Refresh from Vaultwarden → push encrypted copy to the connection server.
 			if err := d.pushUnlockedVault(ctx); err != nil {
 				log.Printf("vault push after Vaultwarden sync: %v", err)
 			}
@@ -212,7 +201,27 @@ func (d *DesktopApp) autoUnlockVault(ctx context.Context, email, password string
 	}
 }
 
-// EnsureVaultUnlocked re-opens the in-memory vault from the session password (Shared and Private share one unlock).
+func (d *DesktopApp) unlockVaultLocal(ctx context.Context, email, password string) bool {
+	if d.vault == nil || password == "" {
+		return false
+	}
+	u, err := d.Store.GetUserByEmail(ctx, email)
+	if err != nil || u == nil {
+		return false
+	}
+	snap, err := d.Store.GetUserVault(ctx, u.ID)
+	if err != nil || snap == nil || snap.ProtectedKey == "" {
+		return false
+	}
+	if err := d.vault.UnlockFromSnapshot(snap, password); err != nil {
+		log.Printf("vault snapshot unlock: %v", err)
+		return false
+	}
+	return true
+}
+
+// EnsureVaultUnlocked re-opens the in-memory vault from the local snapshot.
+// Connect and search never wait on the connection server or Vaultwarden.
 func (d *DesktopApp) EnsureVaultUnlocked(ctx context.Context) {
 	if d.vault != nil && d.vault.Unlocked() {
 		return
@@ -230,7 +239,7 @@ func (d *DesktopApp) EnsureVaultUnlocked(ctx context.Context) {
 	if email == "" {
 		return
 	}
-	d.autoUnlockVault(ctx, email, pw)
+	d.unlockVaultLocal(ctx, email, pw)
 }
 
 func (d *DesktopApp) pushUnlockedVault(ctx context.Context) error {
@@ -261,36 +270,15 @@ func (d *DesktopApp) setReachable(ok bool) {
 	d.reachMu.Unlock()
 }
 
-func (d *DesktopApp) serverReachable() bool {
+// cachedServerDown is last sync/health result only — never probes the network.
+// Search, connect, and page renders must not wait on the connection server.
+func (d *DesktopApp) cachedServerDown() bool {
 	d.reachMu.Lock()
-	if d.reachCached && time.Since(d.reachAt) < 5*time.Second {
-		ok := d.reachOK
-		d.reachMu.Unlock()
-		return ok
+	defer d.reachMu.Unlock()
+	if !d.reachCached {
+		return false
 	}
-	d.reachMu.Unlock()
-
-	base := strings.TrimRight(d.ServerURL, "/")
-	ok := false
-	if base != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
-		if err == nil {
-			resp, err := http.DefaultClient.Do(req)
-			if err == nil {
-				_ = resp.Body.Close()
-				ok = resp.StatusCode >= 200 && resp.StatusCode < 500
-			}
-		}
-	}
-
-	d.reachMu.Lock()
-	d.reachAt = time.Now()
-	d.reachOK = ok
-	d.reachCached = true
-	d.reachMu.Unlock()
-	return ok
+	return !d.reachOK
 }
 
 func (d *DesktopApp) StartLoopback(ctx context.Context) (string, error) {
@@ -429,7 +417,11 @@ func (d *DesktopApp) ConnectDatasource(ctx context.Context, id, password, totp s
 	}
 	d.bindVault(src)
 	d.rememberSession(password)
-	d.autoUnlockVault(ctx, src.Email, password)
+	if loginErr != nil {
+		d.unlockVaultLocal(ctx, src.Email, password)
+	} else {
+		d.autoUnlockVault(ctx, src.Email, password)
+	}
 	d.startSyncLoop()
 	return nil
 }

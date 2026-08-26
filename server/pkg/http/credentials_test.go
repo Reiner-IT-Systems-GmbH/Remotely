@@ -1,13 +1,18 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/rhw/remotely/server/pkg/models"
+	"github.com/rhw/remotely/server/pkg/sqlstore"
 	"github.com/rhw/remotely/server/pkg/vault"
 )
 
@@ -66,4 +71,47 @@ func formReq(v url.Values) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/items", strings.NewReader(v.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return r
+}
+
+func TestVaultSearchIncludesCatalogWhenVaultLocked(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	folders, err := st.ListFolders(context.Background(), orgs[0].ID)
+	if err != nil || len(folders) == 0 {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: "cred-ssh", OrgID: orgs[0].ID, OwnerUserID: &user.ID, FolderID: folders[0].ID,
+		Name: "#ARCNET_SSH", Type: models.ItemTypeCredential,
+		Settings: []byte(`{"kind":"ssh_key"}`), VPNMode: models.VPNModeNone,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandlers(st, nil, nil, nil, vault.NewClient(""), models.Capabilities{VaultUnlock: true}, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/vault/search?q=%23ARCNET_SSH", nil)
+	rec := httptest.NewRecorder()
+	h.VaultSearch(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "#ARCNET_SSH") || !strings.Contains(body, "catalog") {
+		t.Fatalf("expected catalog hit, got %s", body)
+	}
+	if strings.Contains(body, "Unlock the personal vault first") {
+		t.Fatal("locked vault must not hide catalog results")
+	}
 }

@@ -343,8 +343,13 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password', busy: false, busyLabel: 'Working…', busyHint: '' }" @remotely-busy.window="busy = !!$event.detail.on; if ($event.detail.label) busyLabel = $event.detail.label; busyHint = $event.detail.hint || ''" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
 {{.OfflineBanner}}
+<script>
+function remotelyBusy(on, label, hint) {
+  window.dispatchEvent(new CustomEvent('remotely-busy', { detail: { on: !!on, label: label || 'Working…', hint: hint || '' } }));
+}
+</script>
 <script type="application/json" id="catalog-tree-data">{{.TreeJSON}}</script>
 <div class="flex h-full min-h-0">
   <aside class="sidebar w-[17.5rem] bg-zinc-900/95 border-r border-zinc-800/80 flex flex-col h-full min-h-0 shrink-0"
@@ -445,6 +450,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
     {{end}}
   </main>
 </div>
+{{template "busy_overlay"}}
 <div x-show="createOpen" x-cloak class="fixed inset-0 bg-black/60 flex items-start justify-center pt-20 z-50" @click.self="createOpen=false; createKind=''" @keydown.escape.window="createOpen=false; createKind=''">
   <div class="bg-zinc-900 border border-zinc-700 rounded-xl w-full max-w-md shadow-xl mx-4">
     <div class="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
@@ -733,6 +739,10 @@ function applyVaultHit(el) {
   form.querySelectorAll('[name=vault_search]').forEach(function(inp) {
     if (inp.id !== 'linked-vault-name') searchField = inp;
   });
+  if (source === 'catalog') {
+    if (searchField) { searchField.disabled = false; searchField.value = name; }
+    return;
+  }
   if (mode === 'linked') {
     if (cid) { cid.disabled = false; cid.value = id; }
     if (linkedName) { linkedName.disabled = false; linkedName.value = name; }
@@ -778,7 +788,7 @@ function catalogSidebar(tree) {
       (list || []).forEach(function(n) {
         var path = ancestors.concat([n.id]);
         if (n.kind === 'folder' && open[n.id] === undefined) {
-          open[n.id] = ancestors.length === 0;
+          open[n.id] = false;
         }
         if (n.active || (n.children || []).some(function(c) { return c.active; })) {
           path.forEach(function(id) { open[id] = true; });
@@ -812,9 +822,14 @@ function catalogSidebar(tree) {
     tree: tree,
     q: '',
     open: initialOpen,
-    get flat() {
+    flat: flatten(tree, initialOpen, '', 0, []),
+    init: function() {
+      var self = this;
+      this.$watch('q', function() { self.refreshFlat(); });
+    },
+    refreshFlat: function() {
       var qq = (this.q || '').trim().toLowerCase();
-      return flatten(this.tree, this.open, qq, 0, []);
+      this.flat = flatten(this.tree, this.open, qq, 0, []);
     },
     isOpen: function(id) {
       if ((this.q || '').trim()) return true;
@@ -823,6 +838,7 @@ function catalogSidebar(tree) {
     toggle: function(id) {
       if ((this.q || '').trim()) return;
       this.open[id] = !this.open[id];
+      this.refreshFlat();
     },
     iconSvg: function(name) {
       var path = icons[name] || icons.file;
@@ -833,12 +849,28 @@ function catalogSidebar(tree) {
       if (Alpine.store('catalog').click(ev, row, keys)) return;
       if (row.kind !== 'ssh') return;
       ev.preventDefault();
+      remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session');
       if (window.htmx) {
         window.htmx.ajax('POST', '/items/' + row.id + '/connect', {swap: 'none'});
       }
     }
   };
 }
+</script>
+<script>
+(function(){
+  function hideBusy(){ if (window.remotelyBusy) remotelyBusy(false); }
+  document.body.addEventListener('sshSession', hideBusy);
+  document.body.addEventListener('sessionError', hideBusy);
+  document.body.addEventListener('htmx:afterRequest', function(ev){
+    var path = (ev.detail && ev.detail.pathInfo && (ev.detail.pathInfo.requestPath || ev.detail.pathInfo.path)) || '';
+    var xhr = ev.detail && ev.detail.xhr;
+    var url = (xhr && xhr.responseURL) || path || '';
+    if (String(url).indexOf('/connect') !== -1) hideBusy();
+  });
+  document.body.addEventListener('htmx:sendError', hideBusy);
+  document.body.addEventListener('htmx:responseError', hideBusy);
+})();
 </script>
 <script>
 (function(){
@@ -973,19 +1005,19 @@ function catalogSidebar(tree) {
       <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"/>
     </svg>
     <p class="text-sm font-medium text-zinc-100" x-text="busyLabel">Working…</p>
-    <p class="text-xs text-zinc-500">Please wait — this can take a minute on a large catalog.</p>
+    <p class="text-xs text-zinc-500" x-show="busyHint" x-text="busyHint"></p>
   </div>
 </div>
 {{end}}
 
-{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}', busy: false, busyLabel: 'Working…' }"
+{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}', busy: false, busyLabel: 'Working…', busyHint: '' }"
   @submit.capture="
     const act = $event.target.getAttribute('action') || '';
     const offline = $event.submitter && $event.submitter.getAttribute('name') === 'offline';
     let label = '';
     if (act.includes('/connect')) { label = offline ? 'Opening offline catalog…' : 'Unlocking… signing in and syncing catalog'; }
     else if (act.includes('/sync')) { label = 'Syncing catalog…'; }
-    if (label) { const t = label; setTimeout(() => { busy = true; busyLabel = t }, 0); }
+    if (label) { const t = label; setTimeout(() => { busy = true; busyLabel = t; busyHint = 'Please wait — this can take a minute on a large catalog.'; }, 0); }
   ">
   {{template "busy_overlay"}}
   {{if not .Embedded}}
@@ -1302,7 +1334,7 @@ function catalogSidebar(tree) {
       {{if eqType .Item.Type "sync"}}
       <button type="button" @click="runSync = !runSync" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Run sync</button>
       {{else if and .Caps.Connect (ne (printf "%s" .Item.Type) "credential")}}
-      <form method="POST" action="/items/{{.Item.ID}}/connect"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
+      <form method="POST" action="/items/{{.Item.ID}}/connect" @submit="remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session')"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
       {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
       {{else if not .Caps.Connect}}<a href="{{.DeepLink}}" class="inline-block px-4 py-2 bg-zinc-800 rounded-lg border border-zinc-600 text-sm">Open in Desktop App</a>{{end}}
       <button type="button" @click="edit = !edit" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700" x-text="edit ? 'Close edit' : 'Edit'"></button>
@@ -1508,17 +1540,17 @@ function catalogSidebar(tree) {
 <form method="POST" action="/settings/totp/enable"><input name="code" placeholder="6-digit code" class="px-2 py-1 border rounded"/>
 <button class="ml-2 px-3 py-1 bg-emerald-600 rounded">Enable</button></form></div>{{end}}
 
-{{define "vault_search"}}{{if not .Unlocked}}<p class="px-4 py-2 text-zinc-500 text-sm">Unlock the personal vault first.</p>
-{{else}}{{range .Hits}}
+{{define "vault_search"}}{{range .Hits}}
 <button type="button" class="block w-full text-left px-4 py-2 hover:bg-zinc-800 text-sm" data-id="{{.ID}}" data-name="{{.Name}}" data-source="{{.Source}}" onclick="applyVaultHit(this)">
   <span class="font-medium">{{.Name}}</span>
   {{if .Username}}<span class="text-zinc-500 text-xs">{{.Username}}</span>{{else if eq .Kind "ssh_key"}}<span class="text-zinc-500 text-xs">SSH key</span>{{end}}
   {{if .Source}}<span class="text-[10px] uppercase tracking-wide text-zinc-600 ml-1">{{.Source}}</span>{{end}}
 </button>
-{{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No logins match in Private or Shared vault.</p>{{end}}{{end}}{{end}}
+{{else}}{{if not .Unlocked}}<p class="px-4 py-2 text-zinc-500 text-sm">No catalog credential matches. Unlock the vault to also search Private and Shared (local snapshot — no server required).</p>
+{{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No matches in the catalog or in Private/Shared vault.</p>{{end}}{{end}}{{end}}
 
-{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false, busy: false, busyLabel: 'Syncing vault…' }"
-  @submit.capture="if (($event.target.getAttribute('action') || '').includes('bitwarden-sync')) { setTimeout(() => { busy = true; busyLabel = 'Syncing from Vaultwarden…' }, 0); }">
+{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false, busy: false, busyLabel: 'Syncing vault…', busyHint: '' }"
+  @submit.capture="if (($event.target.getAttribute('action') || '').includes('bitwarden-sync')) { setTimeout(() => { busy = true; busyLabel = 'Syncing from Vaultwarden…'; busyHint = 'Please wait — this can take a minute.'; }, 0); }">
   {{template "busy_overlay"}}
   <div class="flex items-start justify-between gap-4">
     <div>
