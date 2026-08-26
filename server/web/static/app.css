@@ -16,9 +16,13 @@ aside svg { display: inline-block; vertical-align: middle; }
 }
 .sidebar { box-shadow: inset -1px 0 0 rgb(39 39 42 / 0.6); }
 
-/* Vault nav highlight — driven by body[data-nav] so Shared/Private switch always updates */
-body[data-nav="vault-shared"] .nav-vault-shared,
-body[data-nav="vault"] .nav-vault {
+/* Catalog mode highlight — Shared and Private are mutually exclusive trees */
+body[data-catalog="shared"] .nav-catalog-shared,
+body[data-catalog="private"] .nav-catalog-private {
   background: rgb(39 39 42);
+  color: rgb(52 211 153);
+}
+body[data-nav="settings"] .nav-settings,
+body[data-nav="audit"] .nav-settings {
   color: rgb(52 211 153);
 }

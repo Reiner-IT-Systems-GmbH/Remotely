@@ -34,6 +34,7 @@ type Store interface {
 
 	// Folders
 	ListFolders(ctx context.Context, orgID string) ([]models.Folder, error)
+	ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error)
 	GetFolder(ctx context.Context, id string) (*models.Folder, error)
 	CreateFolder(ctx context.Context, f *models.Folder) error
 	UpdateFolder(ctx context.Context, f *models.Folder) error
@@ -48,6 +49,7 @@ type Store interface {
 	// Items
 	ListItems(ctx context.Context, folderID string) ([]models.Item, error)
 	ListItemsByOrg(ctx context.Context, orgID string) ([]models.Item, error)
+	ListPrivateItemsByUser(ctx context.Context, orgID, userID string) ([]models.Item, error)
 	GetItem(ctx context.Context, id string) (*models.Item, error)
 	CreateItem(ctx context.Context, item *models.Item) error
 	UpdateItem(ctx context.Context, item *models.Item) error

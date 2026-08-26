@@ -78,9 +78,10 @@ type GroupMember struct {
 }
 
 type Folder struct {
-	ID         string    `json:"id"`
-	OrgID      string    `json:"org_id"`
-	ParentID   *string   `json:"parent_id,omitempty"`
+	ID          string    `json:"id"`
+	OrgID       string    `json:"org_id"`
+	OwnerUserID *string   `json:"owner_user_id,omitempty"` // set = personal private catalog
+	ParentID    *string   `json:"parent_id,omitempty"`
 	Name       string    `json:"name"`
 	IconKind   IconKind  `json:"icon_kind"`
 	IconRef    string    `json:"icon_ref"`
@@ -132,6 +133,7 @@ type WebSettings struct {
 type Item struct {
 	ID                 string          `json:"id"`
 	OrgID              string          `json:"org_id"`
+	OwnerUserID        *string         `json:"owner_user_id,omitempty"` // set = personal private catalog
 	FolderID           string          `json:"folder_id"`
 	Name               string          `json:"name"`
 	Type               ItemType        `json:"type"`

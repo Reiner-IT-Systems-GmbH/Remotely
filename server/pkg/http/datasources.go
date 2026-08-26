@@ -58,8 +58,14 @@ func (h *Handlers) DatasourcesPage(w http.ResponseWriter, r *http.Request) {
 		items[i].Active = items[i].ID == active
 	}
 	data := templates.DatasourcesData{Items: items, Error: r.URL.Query().Get("error"), Notice: r.URL.Query().Get("ok")}
+	for _, it := range items {
+		if it.Active && !it.Unlocked {
+			data.AutoUnlockID = it.ID
+			break
+		}
+	}
 	if claims := h.optionalClaims(r); claims != nil {
-		h.renderShell(r, "Datasources", "datasources", templates.RenderToString(templates.DatasourcesBody(data)), "", "").Render(r.Context(), w)
+		http.Redirect(w, r, "/settings#datasource", http.StatusSeeOther)
 		return
 	}
 	templates.DatasourcesPage(data).Render(r.Context(), w)
@@ -82,10 +88,10 @@ func (h *Handlers) DatasourceSave(w http.ResponseWriter, r *http.Request) {
 		VaultURL:  r.FormValue("vault_url"),
 	})
 	if err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/datasources?ok="+urlQuery("saved"), http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?ok="+urlQuery("saved")+"#datasource", http.StatusSeeOther)
 }
 
 func (h *Handlers) DatasourceDelete(w http.ResponseWriter, r *http.Request) {
@@ -94,10 +100,10 @@ func (h *Handlers) DatasourceDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.datasources.Delete(chi.URLParam(r, "id")); err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/datasources?ok="+urlQuery("deleted"), http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?ok="+urlQuery("deleted")+"#datasource", http.StatusSeeOther)
 }
 
 func (h *Handlers) DatasourceConnect(w http.ResponseWriter, r *http.Request) {
@@ -174,10 +180,10 @@ func (h *Handlers) DatasourceSync(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	if err := h.datasources.Sync(r.Context(), id); err != nil {
-		http.Redirect(w, r, "/datasources?error="+urlQuery(err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/datasources?ok="+urlQuery("synced"), http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?ok="+urlQuery("synced")+"#datasource", http.StatusSeeOther)
 }
 
 func (h *Handlers) APILogin(w http.ResponseWriter, r *http.Request) {

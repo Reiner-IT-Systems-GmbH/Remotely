@@ -102,6 +102,9 @@ func (s *Store) ListUserGroupIDs(ctx context.Context, userID, orgID string) ([]s
 func (s *Store) ListFolders(ctx context.Context, orgID string) ([]models.Folder, error) {
 	return s.inner.ListFolders(ctx, orgID)
 }
+func (s *Store) ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error) {
+	return s.inner.ListPrivateFolders(ctx, orgID, userID)
+}
 func (s *Store) GetFolder(ctx context.Context, id string) (*models.Folder, error) {
 	return s.inner.GetFolder(ctx, id)
 }
@@ -125,6 +128,9 @@ func (s *Store) ListItems(ctx context.Context, folderID string) ([]models.Item, 
 }
 func (s *Store) ListItemsByOrg(ctx context.Context, orgID string) ([]models.Item, error) {
 	return s.inner.ListItemsByOrg(ctx, orgID)
+}
+func (s *Store) ListPrivateItemsByUser(ctx context.Context, orgID, userID string) ([]models.Item, error) {
+	return s.inner.ListPrivateItemsByUser(ctx, orgID, userID)
 }
 func (s *Store) GetItem(ctx context.Context, id string) (*models.Item, error) { return s.inner.GetItem(ctx, id) }
 func (s *Store) CreateItem(ctx context.Context, item *models.Item) error      { return s.inner.CreateItem(ctx, item) }

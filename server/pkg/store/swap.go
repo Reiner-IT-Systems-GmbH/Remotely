@@ -91,6 +91,9 @@ func (s *Swap) ListUserGroupIDs(ctx context.Context, userID, orgID string) ([]st
 func (s *Swap) ListFolders(ctx context.Context, orgID string) ([]models.Folder, error) {
 	return s.current().ListFolders(ctx, orgID)
 }
+func (s *Swap) ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error) {
+	return s.current().ListPrivateFolders(ctx, orgID, userID)
+}
 func (s *Swap) GetFolder(ctx context.Context, id string) (*models.Folder, error) {
 	return s.current().GetFolder(ctx, id)
 }
@@ -122,6 +125,9 @@ func (s *Swap) ListItems(ctx context.Context, folderID string) ([]models.Item, e
 }
 func (s *Swap) ListItemsByOrg(ctx context.Context, orgID string) ([]models.Item, error) {
 	return s.current().ListItemsByOrg(ctx, orgID)
+}
+func (s *Swap) ListPrivateItemsByUser(ctx context.Context, orgID, userID string) ([]models.Item, error) {
+	return s.current().ListPrivateItemsByUser(ctx, orgID, userID)
 }
 func (s *Swap) GetItem(ctx context.Context, id string) (*models.Item, error) {
 	return s.current().GetItem(ctx, id)

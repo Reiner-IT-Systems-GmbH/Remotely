@@ -155,6 +155,107 @@ func deflateB64(s string) string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
+func TestBuildPlanRootItemsAndMissingFolder(t *testing.T) {
+	exp := &Export{Connections: []Connection{
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1", Name: "#ARCNET_SSH", ConnectionType: rdmCredential},
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2", Name: "#ARCNET_USER", ConnectionType: rdmCredential},
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3", Name: "PW-Sync", Group: "PWs", ConnectionType: rdmSync},
+	}}
+	plan := BuildPlan("org-1", exp)
+	if plan.Stats.Credentials != 2 || plan.Stats.Sync != 1 {
+		t.Fatalf("stats %+v", plan.Stats)
+	}
+	if plan.Stats.Skipped != 0 {
+		t.Fatalf("skipped %+v", plan.Stats)
+	}
+	var root, pws models.Folder
+	for _, f := range plan.Folders {
+		switch f.Name {
+		case "Connections":
+			root = f
+		case "PWs":
+			pws = f
+		}
+	}
+	if root.ID == "" || pws.ID == "" {
+		t.Fatalf("folders %+v", plan.Folders)
+	}
+	if pws.ParentID != nil {
+		t.Fatalf("PWs should be a root, parent %+v", pws.ParentID)
+	}
+	byName := map[string]models.Item{}
+	for _, it := range plan.Items {
+		byName[it.Name] = it
+	}
+	if byName["#ARCNET_SSH"].FolderID != root.ID || byName["#ARCNET_USER"].FolderID != root.ID {
+		t.Fatalf("root creds %+v", byName)
+	}
+	if byName["PW-Sync"].FolderID != pws.ID {
+		t.Fatalf("sync folder %s want %s", byName["PW-Sync"].FolderID, pws.ID)
+	}
+
+	priv := models.Folder{ID: "priv-root", Name: "Private"}
+	NestUnder(&plan, priv)
+	byName = map[string]models.Item{}
+	for _, it := range plan.Items {
+		byName[it.Name] = it
+	}
+	if byName["#ARCNET_SSH"].FolderID != priv.ID {
+		t.Fatalf("private root cred folder %s", byName["#ARCNET_SSH"].FolderID)
+	}
+	var nestedPWs models.Folder
+	for _, f := range plan.Folders {
+		if f.Name == "PWs" {
+			nestedPWs = f
+		}
+	}
+	if nestedPWs.ParentID == nil || *nestedPWs.ParentID != priv.ID {
+		t.Fatalf("PWs parent %+v", nestedPWs.ParentID)
+	}
+	if byName["PW-Sync"].FolderID != nestedPWs.ID {
+		t.Fatalf("sync still in PWs %s", byName["PW-Sync"].FolderID)
+	}
+}
+
+func TestBuildPlanParentPathFolder(t *testing.T) {
+	exp := &Export{Connections: []Connection{
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1", Name: "PWs", Group: "", ConnectionType: rdmGroup},
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2", Name: "PW-Sync", Group: "PWs", ConnectionType: rdmSync},
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3", Name: "#ARCNET_SSH", Group: "", ConnectionType: rdmCredential},
+	}}
+	plan := BuildPlan("org-1", exp)
+	if plan.Stats.Folders != 2 || plan.Stats.Sync != 1 || plan.Stats.Credentials != 1 || plan.Stats.Skipped != 0 {
+		t.Fatalf("stats %+v folders %d", plan.Stats, len(plan.Folders))
+	}
+	var pws, root models.Folder
+	for _, f := range plan.Folders {
+		switch f.Name {
+		case "PWs":
+			pws = f
+		case "Connections":
+			root = f
+		}
+	}
+	if pws.ID != "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1" {
+		t.Fatalf("should keep exported PWs folder, got %+v", pws)
+	}
+	if root.ID == "" {
+		t.Fatal("empty-group items need a Connections root")
+	}
+	for _, it := range plan.Items {
+		switch it.Name {
+		case "PW-Sync":
+			if it.FolderID != pws.ID {
+				t.Fatalf("sync in %s", it.FolderID)
+			}
+		case "#ARCNET_SSH":
+			if it.FolderID != root.ID {
+				t.Fatalf("cred in %s want root", it.FolderID)
+			}
+		}
+	}
+}
+
 func TestBuildPlanFromRDMExportFile(t *testing.T) {
 	p := "/Users/alex/.cursor/projects/Users-alex-Projekte-RHW-remote-desktop-manager/uploads/export_rdm-L1-L1-0.json"
 	raw, err := os.ReadFile(p)
@@ -179,7 +280,7 @@ func TestBuildPlanFromRDMExportFile(t *testing.T) {
 		t.Fatalf("vault entries %+v", plan.Stats)
 	}
 	for _, w := range plan.Stats.Warnings {
-		if strings.Contains(w, "parent path not found") {
+		if strings.Contains(w, "parent path not found") || strings.Contains(w, "folder not found") {
 			t.Fatalf("folder tree gap: %s", w)
 		}
 	}

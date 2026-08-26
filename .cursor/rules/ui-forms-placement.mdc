@@ -1,0 +1,29 @@
+---
+description: UI placement for create/edit forms — never at the top of a page
+alwaysApply: true
+---
+
+# Create / Edit form placement
+
+Create- und Edit-Formulare **nie oben** auf der Seite platzieren (nicht über Listen, Tabellen oder dem Hauptinhalt).
+
+## Stattdessen
+
+1. **Unten** unter der Liste/Tabelle (z. B. „+ Add …“ klappt Formular darunter auf)
+2. **Inline** in der Zeile (Expand unter der Tabellenzeile)
+3. **Panel/Drawer** von der Seite oder als Modal — ausgelöst durch Aktion in der Zeile
+
+## Listen & Tabellen
+
+- Primäre Aktion (z. B. Unlock, Connect) **rechts in der Zeile**
+- Sekundäre Aktionen (Sync, Edit, Delete) als kompakte Buttons in derselben Actions-Spalte
+- Formulare für Unlock/Edit als **Expand-Zeile direkt unter der betroffenen Row**
+
+## Beispiel (Datasources)
+
+```
+[ Tabelle: Name | Server | Status | … | [Unlock] Sync Edit Delete ] ]
+[ Expand-Zeile: Passwort + Unlock-Button ]   ← nur bei Klick auf Unlock
+…
+[ + Add datasource ]  ← Formular klappt unten auf, nicht oben
+```

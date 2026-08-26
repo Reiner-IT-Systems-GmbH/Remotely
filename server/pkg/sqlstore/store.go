@@ -267,10 +267,19 @@ func (s *Store) ListUserGroupIDs(ctx context.Context, userID, orgID string) ([]s
 	return ids, rows.Err()
 }
 
-const folderCols = `id,org_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at`
+const folderCols = `id,org_id,owner_user_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at`
 
 func (s *Store) ListFolders(ctx context.Context, orgID string) ([]models.Folder, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+folderCols+` FROM folders WHERE org_id=? ORDER BY name`, orgID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+folderCols+` FROM folders WHERE org_id=? AND owner_user_id IS NULL ORDER BY name`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFolders(rows)
+}
+
+func (s *Store) ListPrivateFolders(ctx context.Context, orgID, userID string) ([]models.Folder, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+folderCols+` FROM folders WHERE org_id=? AND owner_user_id=? ORDER BY name`, orgID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -296,11 +305,14 @@ type folderScanner interface {
 
 func scanFolder(row folderScanner) (models.Folder, error) {
 	var f models.Folder
-	var parent, vpnID sql.NullString
+	var parent, vpnID, owner sql.NullString
 	var vpnMode string
-	err := row.Scan(&f.ID, &f.OrgID, &parent, &f.Name, &f.IconKind, &f.IconRef, &vpnMode, &vpnID, &f.RowVersion, &f.UpdatedAt, &f.CreatedAt)
+	err := row.Scan(&f.ID, &f.OrgID, &owner, &parent, &f.Name, &f.IconKind, &f.IconRef, &vpnMode, &vpnID, &f.RowVersion, &f.UpdatedAt, &f.CreatedAt)
 	if err != nil {
 		return f, err
+	}
+	if owner.Valid {
+		f.OwnerUserID = &owner.String
 	}
 	if parent.Valid {
 		f.ParentID = &parent.String
@@ -328,8 +340,8 @@ func (s *Store) CreateFolder(ctx context.Context, f *models.Folder) error {
 	if f.VPNMode == "" {
 		f.VPNMode = models.VPNModeInherit
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO folders (id,org_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		f.ID, f.OrgID, f.ParentID, f.Name, f.IconKind, f.IconRef, f.VPNMode, f.VPNItemID, f.RowVersion, f.UpdatedAt, f.CreatedAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO folders (id,org_id,owner_user_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		f.ID, f.OrgID, f.OwnerUserID, f.ParentID, f.Name, f.IconKind, f.IconRef, f.VPNMode, f.VPNItemID, f.RowVersion, f.UpdatedAt, f.CreatedAt)
 	return err
 }
 
@@ -353,8 +365,8 @@ func (s *Store) ReplaceFolder(ctx context.Context, f *models.Folder) error {
 	if f.VPNMode == "" {
 		f.VPNMode = models.VPNModeInherit
 	}
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` folders (id,org_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		f.ID, f.OrgID, f.ParentID, f.Name, f.IconKind, f.IconRef, f.VPNMode, f.VPNItemID, f.RowVersion, f.UpdatedAt, f.CreatedAt)
+	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` folders (id,org_id,owner_user_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		f.ID, f.OrgID, f.OwnerUserID, f.ParentID, f.Name, f.IconKind, f.IconRef, f.VPNMode, f.VPNItemID, f.RowVersion, f.UpdatedAt, f.CreatedAt)
 	return err
 }
 
@@ -454,7 +466,7 @@ func rankRole(n int) models.Role {
 	}
 }
 
-const itemCols = `id,org_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at`
+const itemCols = `id,org_id,owner_user_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at`
 
 func (s *Store) ListItems(ctx context.Context, folderID string) ([]models.Item, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE folder_id=? ORDER BY name`, folderID)
@@ -466,7 +478,16 @@ func (s *Store) ListItems(ctx context.Context, folderID string) ([]models.Item, 
 }
 
 func (s *Store) ListItemsByOrg(ctx context.Context, orgID string) ([]models.Item, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE org_id=? ORDER BY name`, orgID)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE org_id=? AND owner_user_id IS NULL ORDER BY name`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanItems(rows)
+}
+
+func (s *Store) ListPrivateItemsByUser(ctx context.Context, orgID, userID string) ([]models.Item, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+itemCols+` FROM items WHERE org_id=? AND owner_user_id=? ORDER BY name`, orgID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -493,10 +514,13 @@ type itemScanner interface {
 func scanItem(row itemScanner) (models.Item, error) {
 	var it models.Item
 	var settings, vpnMode string
-	var cred, vpn, cfg sql.NullString
-	err := row.Scan(&it.ID, &it.OrgID, &it.FolderID, &it.Name, &it.Type, &settings, &cred, &vpn, &cfg, &vpnMode, &it.RowVersion, &it.UpdatedAt, &it.CreatedAt)
+	var cred, vpn, cfg, owner sql.NullString
+	err := row.Scan(&it.ID, &it.OrgID, &owner, &it.FolderID, &it.Name, &it.Type, &settings, &cred, &vpn, &cfg, &vpnMode, &it.RowVersion, &it.UpdatedAt, &it.CreatedAt)
 	if err != nil {
 		return it, err
+	}
+	if owner.Valid {
+		it.OwnerUserID = &owner.String
 	}
 	it.Settings = json.RawMessage(settings)
 	it.VPNMode = models.VPNMode(vpnMode)
@@ -528,8 +552,8 @@ func (s *Store) CreateItem(ctx context.Context, item *models.Item) error {
 	if item.VPNMode == "" {
 		item.VPNMode = models.VPNModeInherit
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO items (id,org_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		item.ID, item.OrgID, item.FolderID, item.Name, item.Type, string(item.Settings), item.CredentialCipherID, item.VPNItemID, item.ConfigCipherID, item.VPNMode, item.RowVersion, item.UpdatedAt, item.CreatedAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO items (id,org_id,owner_user_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		item.ID, item.OrgID, item.OwnerUserID, item.FolderID, item.Name, item.Type, string(item.Settings), item.CredentialCipherID, item.VPNItemID, item.ConfigCipherID, item.VPNMode, item.RowVersion, item.UpdatedAt, item.CreatedAt)
 	return err
 }
 
@@ -557,8 +581,8 @@ func (s *Store) ReplaceItem(ctx context.Context, item *models.Item) error {
 	if len(settings) == 0 {
 		settings = json.RawMessage(`{}`)
 	}
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` items (id,org_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		item.ID, item.OrgID, item.FolderID, item.Name, item.Type, string(settings), item.CredentialCipherID, item.VPNItemID, item.ConfigCipherID, item.VPNMode, item.RowVersion, item.UpdatedAt, item.CreatedAt)
+	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` items (id,org_id,owner_user_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		item.ID, item.OrgID, item.OwnerUserID, item.FolderID, item.Name, item.Type, string(settings), item.CredentialCipherID, item.VPNItemID, item.ConfigCipherID, item.VPNMode, item.RowVersion, item.UpdatedAt, item.CreatedAt)
 	return err
 }
 

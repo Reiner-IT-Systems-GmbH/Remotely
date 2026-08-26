@@ -103,15 +103,13 @@ func Parse(raw []byte) (*Export, error) {
 }
 
 func BuildPlan(orgID string, exp *Export) Plan {
-	now := time.Now().UTC()
-	plan := Plan{}
-	pathToID := map[string]string{}
+	b := planBuilder{orgID: orgID, now: time.Now().UTC(), pathToID: map[string]string{}}
 
 	var groups []Connection
 	var others []Connection
 	for _, c := range exp.Connections {
 		if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.Name) == "" {
-			plan.Stats.Skipped++
+			b.plan.Stats.Skipped++
 			continue
 		}
 		if c.ConnectionType == rdmGroup {
@@ -121,73 +119,157 @@ func BuildPlan(orgID string, exp *Export) Plan {
 		}
 	}
 	sort.SliceStable(groups, func(i, j int) bool {
-		return strings.Count(groups[i].Group, `\`) < strings.Count(groups[j].Group, `\`)
+		return strings.Count(folderFullPath(groups[i], nil), `\`) < strings.Count(folderFullPath(groups[j], nil), `\`)
 	})
 
 	for _, c := range groups {
-		path := normalizePath(c.Group)
-		parentPath := parentOf(path)
-		var parentID *string
-		if parentPath != "" {
-			if id, ok := pathToID[parentPath]; ok {
-				parentID = connect.OptionalID(id)
-			} else {
-				plan.Stats.Warnings = append(plan.Stats.Warnings, "folder "+c.Name+": parent path not found: "+parentPath)
-			}
-		}
+		path := folderFullPath(c, b.pathToID)
 		f := models.Folder{
 			ID:         c.ID,
 			OrgID:      orgID,
-			ParentID:   parentID,
+			ParentID:   b.parentID(parentOf(path)),
 			Name:       c.Name,
 			IconKind:   models.IconKindLucide,
 			IconRef:    folderIcon(c.GroupDetails),
 			VPNMode:    models.VPNModeInherit,
 			RowVersion: 1,
-			UpdatedAt:  now,
-			CreatedAt:  now,
+			UpdatedAt:  b.now,
+			CreatedAt:  b.now,
 		}
-		if vpnItem, ok := folderVPNItem(orgID, f.ID, c, now); ok {
+		if vpnItem, ok := folderVPNItem(orgID, f.ID, c, b.now); ok {
 			f.VPNMode = models.VPNModeSpecific
 			f.VPNItemID = &vpnItem.ID
-			plan.Items = append(plan.Items, vpnItem)
-			plan.Stats.VPN++
+			b.plan.Items = append(b.plan.Items, vpnItem)
+			b.plan.Stats.VPN++
 		}
-		plan.Folders = append(plan.Folders, f)
-		pathToID[path] = f.ID
-		plan.Stats.Folders++
+		b.addFolder(f, path)
 	}
 
 	for _, c := range others {
-		folderID, ok := pathToID[normalizePath(c.Group)]
+		folderID := b.ensurePath(normalizePath(c.Group))
+		item, ok := connectionItem(orgID, folderID, c, b.now)
 		if !ok {
-			plan.Stats.Skipped++
-			plan.Stats.Warnings = append(plan.Stats.Warnings, "skip "+c.Name+": folder not found: "+c.Group)
+			b.plan.Stats.Skipped++
+			b.plan.Stats.Warnings = append(b.plan.Stats.Warnings, "skip "+c.Name+": unsupported ConnectionType "+itoa(c.ConnectionType))
 			continue
 		}
-		item, ok := connectionItem(orgID, folderID, c, now)
-		if !ok {
-			plan.Stats.Skipped++
-			plan.Stats.Warnings = append(plan.Stats.Warnings, "skip "+c.Name+": unsupported ConnectionType "+itoa(c.ConnectionType))
-			continue
-		}
-		plan.Items = append(plan.Items, item)
+		b.plan.Items = append(b.plan.Items, item)
 		switch item.Type {
 		case models.ItemTypeRDP:
-			plan.Stats.RDP++
+			b.plan.Stats.RDP++
 		case models.ItemTypeSSH:
-			plan.Stats.SSH++
+			b.plan.Stats.SSH++
 		case models.ItemTypeWeb:
-			plan.Stats.Web++
+			b.plan.Stats.Web++
 		case models.ItemTypeCredential:
-			plan.Stats.Credentials++
+			b.plan.Stats.Credentials++
 		case models.ItemTypeSync:
-			plan.Stats.Sync++
+			b.plan.Stats.Sync++
 		case models.ItemTypeVPN:
-			plan.Stats.VPN++
+			b.plan.Stats.VPN++
 		}
 	}
-	return plan
+	return b.plan
+}
+
+type planBuilder struct {
+	orgID    string
+	now      time.Time
+	plan     Plan
+	pathToID map[string]string
+	rootID   string
+}
+
+func (b *planBuilder) addFolder(f models.Folder, path string) {
+	b.plan.Folders = append(b.plan.Folders, f)
+	if path != "" {
+		b.pathToID[path] = f.ID
+	}
+	b.plan.Stats.Folders++
+}
+
+func (b *planBuilder) parentID(parentPath string) *string {
+	if parentPath == "" {
+		return nil
+	}
+	return connect.OptionalID(b.ensurePath(parentPath))
+}
+
+func (b *planBuilder) ensurePath(path string) string {
+	path = normalizePath(path)
+	if id, ok := b.pathToID[path]; ok {
+		return id
+	}
+	if path == "" {
+		return b.ensureRoot()
+	}
+	id := uuid.NewString()
+	f := models.Folder{
+		ID:         id,
+		OrgID:      b.orgID,
+		ParentID:   b.parentID(parentOf(path)),
+		Name:       lastSegment(path),
+		IconKind:   models.IconKindLucide,
+		IconRef:    "folder",
+		VPNMode:    models.VPNModeInherit,
+		RowVersion: 1,
+		UpdatedAt:  b.now,
+		CreatedAt:  b.now,
+	}
+	b.addFolder(f, path)
+	return id
+}
+
+func (b *planBuilder) ensureRoot() string {
+	if b.rootID != "" {
+		return b.rootID
+	}
+	if id, ok := b.pathToID[""]; ok {
+		b.rootID = id
+		return id
+	}
+	for _, f := range b.plan.Folders {
+		if isRoot(f) && (strings.EqualFold(f.Name, "Connections") || strings.EqualFold(f.Name, "Private")) {
+			b.rootID = f.ID
+			b.pathToID[""] = f.ID
+			return b.rootID
+		}
+	}
+	id := uuid.NewString()
+	f := models.Folder{
+		ID:         id,
+		OrgID:      b.orgID,
+		Name:       "Connections",
+		IconKind:   models.IconKindLucide,
+		IconRef:    "folder",
+		VPNMode:    models.VPNModeInherit,
+		RowVersion: 1,
+		UpdatedAt:  b.now,
+		CreatedAt:  b.now,
+	}
+	b.addFolder(f, "")
+	b.rootID = id
+	b.pathToID[""] = id
+	return id
+}
+
+// folderFullPath is the catalog path for a group. RDM uses Group as the full
+// path (…\Name) or as the parent path (empty at vault root).
+func folderFullPath(c Connection, pathToID map[string]string) string {
+	group := normalizePath(c.Group)
+	name := strings.TrimSpace(c.Name)
+	if group == "" {
+		return name
+	}
+	if strings.EqualFold(lastSegment(group), name) {
+		return group
+	}
+	if pathToID != nil {
+		if _, ok := pathToID[group]; ok {
+			return group + `\` + name
+		}
+	}
+	return group
 }
 
 func connectionItem(orgID, folderID string, c Connection, now time.Time) (models.Item, bool) {
@@ -440,7 +522,16 @@ func folderIcon(d *GroupDetails) string {
 }
 
 func normalizePath(p string) string {
-	return strings.Trim(p, `\`)
+	return strings.Trim(strings.TrimSpace(p), `\`)
+}
+
+func lastSegment(path string) string {
+	path = normalizePath(path)
+	i := strings.LastIndex(path, `\`)
+	if i < 0 {
+		return path
+	}
+	return path[i+1:]
 }
 
 func parentOf(path string) string {

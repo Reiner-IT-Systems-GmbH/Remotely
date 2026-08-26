@@ -47,6 +47,11 @@ type ShellData struct {
 	ActiveDatasource string
 	Tree             []CatalogNode
 	TreeJSON         string
+	CatalogPrivate   bool
+	CatalogOrgID     string
+	CatalogRootID    string
+	CreatePrefix     string
+	CreateParentID   string
 	ActiveFolder     string
 	ActiveItem       string
 }
@@ -80,6 +85,11 @@ func Shell(data ShellData) Component {
 		"Datasources":      data.Datasources,
 		"ActiveDatasource": data.ActiveDatasource,
 		"Tree":             data.Tree,
+		"CatalogPrivate": data.CatalogPrivate,
+		"CatalogOrgID":   data.CatalogOrgID,
+		"CreatePrefix":   data.CreatePrefix,
+		"CreateParentID": data.CreateParentID,
+		"CanCreate":      data.CreateParentID != "" && data.CatalogOrgID != "",
 		// template.JS keeps JSON as a raw JS/JSON literal inside <script>; template.HTML
 		// still gets string-escaped in script context and breaks Alpine parsing.
 		"TreeJSON": template.JS(treeJSON),
@@ -99,9 +109,24 @@ func LoginPageWithTOTP(email string) Component {
 }
 
 type DatasourcesData struct {
-	Items  []models.Datasource
-	Error  string
-	Notice string
+	Items        []models.Datasource
+	Error        string
+	Notice       string
+	AutoUnlockID string // first active+locked row opens unlock expand on load
+	Embedded     bool
+}
+
+type SettingsPage struct {
+	UserEmail   string
+	Desktop     bool
+	Host        string
+	Error       string
+	Notice      string
+	Datasources DatasourcesData
+}
+
+func SettingsContent(page SettingsPage) Component {
+	return renderTpl("settings", page)
 }
 
 func DatasourcesPage(data DatasourcesData) Component {
@@ -130,6 +155,8 @@ type ImportPage struct {
 	Sync           int
 	Skipped        int
 	Warnings       []string
+	Vault          string
+	Dest           string
 }
 
 func ImportResult(page ImportPage) Component {
@@ -168,7 +195,10 @@ type FolderPage struct {
 	VPNItems     []models.Item
 	Caps         models.Capabilities
 	EffectiveVPN string
+	RoutePrefix  string
+	Private      bool
 	ShowImport   bool
+	ShowTitle    bool
 	FolderCount  int
 	ItemCount    int
 }
@@ -177,6 +207,7 @@ type ItemPage struct {
 	Item         *models.Item
 	Caps         models.Capabilities
 	DeepLink     string
+	RoutePrefix  string
 	VPNItems     []models.Item
 	EffectiveVPN string
 	VPNLabel     string
@@ -291,7 +322,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>{{.Title}} · Remotely</title>
+  <title>{{if .Title}}{{.Title}} · {{end}}Remotely</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
@@ -301,7 +332,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" x-data="{ paletteOpen: false }" @keydown.window.ctrl.k.prevent="paletteOpen = true">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''">
 {{.OfflineBanner}}
 <script type="application/json" id="catalog-tree-data">{{.TreeJSON}}</script>
 <div class="flex h-full min-h-0">
@@ -312,29 +343,24 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
         <span class="text-emerald-400 font-semibold text-sm tracking-tight">Remotely</span>
         <button type="button" @click="paletteOpen=true" class="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80" title="Command palette (Ctrl+K)">{{icon "search"}}</button>
       </div>
-      {{if .Desktop}}
-      {{if .Datasources}}
-      <form method="POST" action="/datasources/activate">
-        <select name="id" onchange="this.form.submit()" class="w-full text-sm px-2.5 py-1.5 bg-zinc-950/80 border border-zinc-700/80 rounded-lg text-zinc-200 focus:outline-none focus:ring-1 focus:ring-emerald-500/50">
-          {{range .Datasources}}<option value="{{.ID}}" {{if .Active}}selected{{end}}>{{.Name}}</option>{{end}}
-        </select>
-      </form>
+      {{if and .Desktop (not .SessionUnlocked)}}
+      <a href="/settings#datasource" class="block text-[11px] px-2 py-1.5 rounded-md bg-amber-950/50 border border-amber-800/60 text-amber-200 hover:bg-amber-900/40">Datasource locked — unlock in Settings</a>
       {{end}}
-      <a href="/datasources" class="block text-[11px] text-zinc-500 hover:text-emerald-400 transition-colors">Manage datasources…</a>
-      {{if not .SessionUnlocked}}
-      <a href="/datasources" class="block text-[11px] px-2 py-1.5 rounded-md bg-amber-950/50 border border-amber-800/60 text-amber-200 hover:bg-amber-900/40">Datasource locked — enter password to unlock</a>
-      {{end}}
-      {{else}}<p class="text-[11px] text-zinc-500">Server catalog</p>{{end}}
       <div class="relative">
         <span class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">{{icon "search"}}</span>
         <input type="search" x-model="q" placeholder="Filter folders &amp; connections…"
           class="w-full text-sm pl-8 pr-2.5 py-1.5 bg-zinc-950/80 border border-zinc-700/80 rounded-lg placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-emerald-500/40"/>
       </div>
     </div>
-    <div class="flex-1 overflow-y-auto min-h-0 py-1.5 text-sm sidebar-scroll">
+    <div class="flex items-center justify-end px-2 pt-1.5 pb-0.5 shrink-0">
+      {{if .CanCreate}}
+      <button type="button" @click="$dispatch('open-create')" class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm" title="Add folder or connection">{{icon "plus"}}</button>
+      {{end}}
+    </div>
+    <div class="flex-1 overflow-y-auto min-h-0 py-1 text-sm sidebar-scroll">
       <template x-if="flat.length === 0">
-        <p class="px-3 py-3 text-xs text-zinc-500">
-          {{if .Desktop}}No connections yet — open <a class="text-emerald-400 underline" href="/datasources">Datasources</a>, connect, then Sync.{{else}}No connections yet — import a connection export or create folders.{{end}}
+        <p class="px-3 py-2 text-xs text-zinc-500">
+          {{if .CatalogPrivate}}No private entries yet.{{else}}{{if .Desktop}}No shared entries yet.{{else}}No connections yet — import a connection export or create folders.{{end}}{{end}}
         </p>
       </template>
       <template x-for="row in flat" :key="row.id + '-' + row.depth">
@@ -357,22 +383,17 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
       </template>
     </div>
     <div class="shrink-0 sticky bottom-0 border-t border-zinc-800/80 bg-zinc-900/95 p-2 flex items-center justify-around z-10 backdrop-blur">
-      {{if .VaultUnlock}}
-      <a href="/vault/shared" class="nav-vault-shared flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800/80" title="Shared vault">
+      <a href="/" class="nav-catalog-shared flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800/80" title="Shared catalog">
         {{iconLg "users"}}<span class="text-[10px]">Shared</span>
       </a>
-      <a href="/vault" class="nav-vault flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800/80" title="Private vault">
+      <a href="/vault" class="nav-catalog-private flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-lg text-zinc-400 hover:bg-zinc-800/80" title="Private catalog">
         {{if .VaultUnlocked}}{{iconLg "unlock"}}{{else}}{{iconLg "lock"}}{{end}}<span class="text-[10px]">Private</span>
       </a>
-      {{else}}
-      <span class="flex flex-col items-center gap-0.5 px-3 py-1.5 text-zinc-600" title="Vault unlock on desktop">{{iconLg "users"}}<span class="text-[10px]">Shared</span></span>
-      <span class="flex flex-col items-center gap-0.5 px-3 py-1.5 text-zinc-600" title="Vault unlock on desktop">{{iconLg "lock"}}<span class="text-[10px]">Private</span></span>
-      {{end}}
     </div>
   </aside>
   <main class="flex-1 flex flex-col min-w-0 min-h-0 bg-gradient-to-br from-zinc-950 via-zinc-950 to-zinc-900">
     <header class="h-12 shrink-0 border-b border-zinc-800/80 flex items-center justify-between px-5 bg-zinc-950/40 backdrop-blur">
-      <h1 class="text-sm font-medium tracking-wide text-zinc-100">{{.Title}}</h1>
+      <h1 class="text-sm font-medium tracking-wide text-zinc-100">{{if .Title}}{{.Title}}{{end}}</h1>
       <div class="flex items-center gap-3">
         {{if .ActiveVPN}}
         <form method="POST" action="/vpn/disconnect" class="flex items-center gap-2">
@@ -380,8 +401,8 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
           <button class="text-xs px-2 py-1 bg-zinc-800 hover:bg-zinc-700 rounded-md border border-zinc-600">Disconnect VPN</button>
         </form>
         {{end}}
-        <a href="/audit" class="text-xs text-zinc-500 hover:text-zinc-300 {{if eq .ActiveNav "audit"}}text-emerald-400{{end}}">Audit</a>
         <span class="text-xs text-zinc-500 truncate max-w-[12rem]">{{.UserEmail}}</span>
+        <a href="/settings" class="nav-settings p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80" title="Tools & settings">{{icon "settings"}}</a>
       </div>
     </header>
     <div id="page-content" class="flex-1 p-6 overflow-auto min-h-0">{{.Content}}{{.ConnectNote}}</div>
@@ -393,6 +414,61 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
     </div>
     {{end}}
   </main>
+</div>
+<div x-show="createOpen" x-cloak class="fixed inset-0 bg-black/60 flex items-start justify-center pt-20 z-50" @click.self="createOpen=false; createKind=''" @keydown.escape.window="createOpen=false; createKind=''">
+  <div class="bg-zinc-900 border border-zinc-700 rounded-xl w-full max-w-md shadow-xl mx-4">
+    <div class="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
+      <h2 class="text-sm font-medium">{{if .CatalogPrivate}}Add to Private{{else}}Add to Shared{{end}}</h2>
+      <button type="button" class="text-xs text-zinc-500 hover:text-zinc-200" @click="createOpen=false; createKind=''">Close</button>
+    </div>
+    <div class="p-4 space-y-4">
+      <template x-if="!createKind">
+        <div class="space-y-3">
+          <p class="text-xs text-zinc-500">VPN is set on the folder or the entry, not as its own type.</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" @click="createKind='folder'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">Folder</button>
+            <button type="button" @click="createKind='rdp'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">RDP</button>
+            <button type="button" @click="createKind='ssh'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">SSH</button>
+            <button type="button" @click="createKind='web'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">Web</button>
+            <button type="button" @click="createKind='credential'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">Credential</button>
+            <button type="button" @click="createKind='sync'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">Bitwarden Sync</button>
+          </div>
+        </div>
+      </template>
+      <template x-if="createKind === 'folder'">
+        <form method="POST" action="{{.CreatePrefix}}/folders" class="space-y-3">
+          <input type="hidden" name="org_id" value="{{.CatalogOrgID}}"/>
+          <input type="hidden" name="parent_id" value="{{.CreateParentID}}"/>
+          <p class="text-xs text-zinc-500">New folder. Folder VPN can be set afterwards on the folder page.</p>
+          <input name="name" placeholder="Folder name" required autofocus class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <div class="flex gap-2">
+            <button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Create folder</button>
+            <button type="button" class="px-3 py-2 text-xs text-zinc-500" @click="createKind=''">Back</button>
+          </div>
+        </form>
+      </template>
+      <template x-if="createKind && createKind !== 'folder'">
+        <form method="POST" action="{{.CreatePrefix}}/items" class="space-y-3">
+          <input type="hidden" name="org_id" value="{{.CatalogOrgID}}"/>
+          <input type="hidden" name="folder_id" value="{{.CreateParentID}}"/>
+          <input type="hidden" name="type" :value="createKind"/>
+          <input type="hidden" name="vpn_mode" value="inherit"/>
+          <p class="text-xs text-zinc-500">VPN inherits from the folder unless you change it on the entry later.</p>
+          <input name="name" placeholder="Name" required autofocus class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="host" placeholder="Host" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="port" placeholder="Port" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="username" placeholder="Username (optional)" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="url" placeholder="https://…" x-show="createKind === 'web'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="vault_url" type="url" placeholder="Vaultwarden URL" x-show="createKind === 'sync'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="email" type="email" placeholder="Vaultwarden email" x-show="createKind === 'sync'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <div class="flex gap-2">
+            <button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Create</button>
+            <button type="button" class="px-3 py-2 text-xs text-zinc-500" @click="createKind=''">Back</button>
+          </div>
+        </form>
+      </template>
+    </div>
+  </div>
 </div>
 <div x-show="paletteOpen" x-cloak class="fixed inset-0 bg-black/60 flex items-start justify-center pt-24 z-50" @click.self="paletteOpen=false">
   <div class="bg-zinc-900 border border-zinc-700 rounded-lg w-full max-w-lg shadow-xl">
@@ -432,12 +508,17 @@ function catalogSidebar(tree) {
     server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>'
   };
+  function isWrapperFolder(n) {
+    if (!n || n.kind !== 'folder') return false;
+    var name = (n.name || '').trim().toLowerCase();
+    return name === 'connections' || name === 'private';
+  }
   function collectOpen(nodes, open) {
     function walk(list, ancestors) {
       (list || []).forEach(function(n) {
         var path = ancestors.concat([n.id]);
         if (n.kind === 'folder' && open[n.id] === undefined) {
-          open[n.id] = ancestors.length === 0;
+          open[n.id] = ancestors.length === 0 || isWrapperFolder(n);
         }
         if (n.active || (n.children || []).some(function(c) { return c.active; })) {
           path.forEach(function(id) { open[id] = true; });
@@ -454,6 +535,10 @@ function catalogSidebar(tree) {
   }
   function flatten(nodes, open, qq, depth, out) {
     (nodes || []).forEach(function(n) {
+      if (isWrapperFolder(n) && depth === 0) {
+        flatten(n.children || [], open, qq, 0, out);
+        return;
+      }
       if (!nodeMatches(n, qq)) return;
       out.push({
         id: n.id, name: n.name, href: n.href, kind: n.kind, icon: n.icon || 'file',
@@ -618,80 +703,199 @@ function catalogSidebar(tree) {
 <html lang="en" class="dark"><head><meta charset="UTF-8"/><title>Datasources · Remotely</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script></head>
-<body class="bg-zinc-950 text-zinc-100 min-h-screen flex items-start justify-center py-16 px-4">
-<div class="w-full max-w-2xl">{{template "datasources_body" .}}</div>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen flex items-start justify-center py-12 px-4">
+<div class="w-full max-w-5xl">{{template "datasources_body" .}}</div>
 </body></html>{{end}}
 
-{{define "datasources_body"}}<div class="space-y-6">
-  <div>
-    <h2 class="text-lg font-semibold">Datasources</h2>
-    <p class="text-sm text-zinc-500 mt-1">Enter the connection-server password once to unlock the catalog, Shared vault, and Private vault for this session.</p>
+{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}' }">
+  {{if not .Embedded}}
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-semibold">Datasources</h2>
+      <p class="text-sm text-zinc-500 mt-1">Connection servers for catalog sync and vault snapshots. Unlock once per session.</p>
+    </div>
   </div>
-  {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded px-3 py-2">{{.Error}}</p>{{end}}
-  {{if .Notice}}<p class="text-emerald-400 text-sm">{{.Notice}}</p>{{end}}
-  <form method="POST" action="/datasources" class="space-y-3 bg-zinc-900 p-6 rounded-lg border border-zinc-800">
-    <h3 class="text-sm font-medium">New connection server</h3>
-    <input name="name" placeholder="Name (e.g. RHW)" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-    <input name="server_url" type="url" placeholder="http://127.0.0.1:8080" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-    <input name="email" type="email" placeholder="admin@localhost" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-    <input name="vault_url" type="url" placeholder="Vaultwarden URL (optional)" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-    <button class="w-full py-2 bg-zinc-700 hover:bg-zinc-600 rounded font-medium">Save datasource</button>
-  </form>
-  <ul class="space-y-4">{{range .Items}}
-    <li class="relative bg-zinc-900 border border-zinc-800 rounded-lg p-5 space-y-3" x-data="{ menu: false, edit: false, unlock: {{if not .Unlocked}}true{{else}}false{{end}} }" @click.away="menu=false" @contextmenu.prevent="menu=true">
-      <div class="flex items-start justify-between gap-3">
-        <div>
-          <p class="font-medium">{{.Name}}
-            {{if .Active}} <span class="text-emerald-400 text-xs">active</span>{{end}}
-            {{if .Unlocked}} <span class="text-emerald-400 text-xs">unlocked</span>{{else}} <span class="text-amber-300 text-xs">locked</span>{{end}}
-          </p>
-          <p class="text-xs text-zinc-500">{{.ServerURL}} · {{.Email}}</p>
-          <p class="text-xs text-zinc-600 mt-1">Last sync: {{if .LastSync}}{{.LastSync.Format "2006-01-02 15:04"}}{{else}}never{{end}}{{if .HasCatalog}} · offline catalog ready{{end}}</p>
+  {{end}}
+  {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded-lg px-3 py-2">{{.Error}}</p>{{end}}
+  {{if .Notice}}<p class="text-emerald-400 text-sm bg-emerald-950/30 border border-emerald-900/40 rounded-lg px-3 py-2">{{.Notice}}</p>{{end}}
+
+  <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/40 overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left text-[11px] uppercase tracking-wider text-zinc-500 border-b border-zinc-800/80 bg-zinc-950/40">
+            <th class="px-4 py-3 font-medium">Name</th>
+            <th class="px-3 py-3 font-medium">Server</th>
+            <th class="px-3 py-3 font-medium hidden md:table-cell">Email</th>
+            <th class="px-3 py-3 font-medium">Status</th>
+            <th class="px-3 py-3 font-medium hidden sm:table-cell">Last sync</th>
+            <th class="px-4 py-3 font-medium text-right min-w-[14rem]">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-zinc-800/60">
+        {{range .Items}}
+          <tr class="align-middle hover:bg-zinc-800/20 transition-colors">
+            <td class="px-4 py-3">
+              <p class="font-medium text-zinc-100">{{.Name}}</p>
+              <p class="text-[11px] text-zinc-500 md:hidden truncate max-w-[10rem]">{{.Email}}</p>
+            </td>
+            <td class="px-3 py-3 font-mono text-xs text-zinc-400 max-w-[12rem] truncate" title="{{.ServerURL}}">{{.ServerURL}}</td>
+            <td class="px-3 py-3 text-zinc-400 hidden md:table-cell">{{.Email}}</td>
+            <td class="px-3 py-3">
+              <div class="flex flex-wrap gap-1">
+                {{if .Active}}<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-950/60 text-emerald-300 border border-emerald-900/50">Active</span>{{end}}
+                {{if .Unlocked}}<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-950/60 text-emerald-300 border border-emerald-900/50">Unlocked</span>
+                {{else}}<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-amber-950/50 text-amber-200 border border-amber-900/50">Locked</span>{{end}}
+                {{if .HasCatalog}}<span class="inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-zinc-800 text-zinc-400 border border-zinc-700">Offline</span>{{end}}
+              </div>
+            </td>
+            <td class="px-3 py-3 text-xs text-zinc-500 hidden sm:table-cell whitespace-nowrap">{{if .LastSync}}{{.LastSync.Format "2006-01-02 15:04"}}{{else}}never{{end}}</td>
+            <td class="px-4 py-3">
+              <div class="flex items-center justify-end gap-1.5 flex-wrap">
+                <button type="button" @click="unlockId = unlockId === '{{.ID}}' ? '' : '{{.ID}}'; editId = ''"
+                  class="px-2.5 py-1.5 rounded-md text-xs font-medium {{if .Unlocked}}bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700{{else}}bg-emerald-600 hover:bg-emerald-500 text-white{{end}}">
+                  {{if .Unlocked}}Re-unlock{{else}}Unlock{{end}}
+                </button>
+                <form method="POST" action="/datasources/{{.ID}}/sync" class="inline">
+                  <button type="submit" class="px-2 py-1.5 rounded-md text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 border border-transparent hover:border-zinc-700" title="Sync now">Sync</button>
+                </form>
+                <button type="button" @click="editId = editId === '{{.ID}}' ? '' : '{{.ID}}'; unlockId = ''; addOpen = false"
+                  class="px-2 py-1.5 rounded-md text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 border border-transparent hover:border-zinc-700">Edit</button>
+                <form method="POST" action="/datasources/{{.ID}}/delete" class="inline" onsubmit="return confirm('Remove this datasource?')">
+                  <button type="submit" class="px-2 py-1.5 rounded-md text-xs text-red-400/80 hover:text-red-300 hover:bg-red-950/40">Delete</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          <tr x-show="unlockId === '{{.ID}}'" x-cloak class="bg-zinc-950/60">
+            <td colspan="6" class="px-4 py-4 border-t border-zinc-800/40">
+              <form method="POST" action="/datasources/{{.ID}}/connect" class="flex flex-col lg:flex-row lg:items-end gap-3">
+                <div class="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 min-w-0">
+                  <input name="password" type="password" placeholder="Datasource password" required autofocus
+                    class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                  <input name="totp" placeholder="TOTP (optional)" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                  <p class="sm:col-span-2 lg:col-span-3 text-[11px] text-zinc-500">Unlocks catalog + Shared/Private vault for this session. <code class="text-zinc-400">REMOTELY_LOCK_MINUTES=30</code> to auto-lock.</p>
+                </div>
+                <div class="flex gap-2 shrink-0">
+                  <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Unlock</button>
+                  <button type="submit" name="offline" value="1" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Offline</button>
+                  <button type="button" @click="unlockId=''" class="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-300">Cancel</button>
+                </div>
+              </form>
+            </td>
+          </tr>
+          <tr x-show="editId === '{{.ID}}'" x-cloak class="bg-zinc-950/60">
+            <td colspan="6" class="px-4 py-4 border-t border-zinc-800/40">
+              <form method="POST" action="/datasources" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <input type="hidden" name="id" value="{{.ID}}"/>
+                <input name="name" value="{{.Name}}" placeholder="Name" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                <input name="server_url" type="url" value="{{.ServerURL}}" required class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                <input name="email" type="email" value="{{.Email}}" required class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                <input name="vault_url" type="url" value="{{.VaultURL}}" placeholder="Vaultwarden URL" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+                <div class="sm:col-span-2 lg:col-span-4 flex gap-2 pt-1">
+                  <button type="submit" class="px-4 py-2 bg-zinc-700 hover:bg-zinc-600 rounded-lg text-sm">Save changes</button>
+                  <button type="button" @click="editId=''" class="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-300">Cancel</button>
+                </div>
+              </form>
+            </td>
+          </tr>
+        {{else}}
+          <tr>
+            <td colspan="6" class="px-4 py-10 text-center text-sm text-zinc-500">No datasources yet. Add a connection server below.</td>
+          </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="border-t border-zinc-800/60 pt-4">
+    <button type="button" @click="addOpen = !addOpen; editId = ''; unlockId = ''"
+      class="text-sm px-4 py-2 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200"
+      x-text="addOpen ? 'Cancel' : '+ Add datasource'"></button>
+    <div x-show="addOpen" x-cloak class="mt-4 p-4 rounded-xl border border-zinc-800 bg-zinc-900/60">
+      <p class="text-xs uppercase tracking-wider text-zinc-500 mb-3">New connection server</p>
+      <form method="POST" action="/datasources" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+        <input name="name" placeholder="Name (e.g. RHW)" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+        <input name="server_url" type="url" placeholder="http://127.0.0.1:8080" required class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+        <input name="email" type="email" placeholder="admin@localhost" required class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+        <input name="vault_url" type="url" placeholder="Vaultwarden URL (optional)" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+        <div class="sm:col-span-2 lg:col-span-4 flex gap-2 pt-1">
+          <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Save datasource</button>
         </div>
-        <button type="button" class="text-xs text-zinc-500" @click="menu=!menu">⋯</button>
-      </div>
-      <div x-show="menu" x-cloak class="absolute right-4 top-12 z-20 w-48 bg-zinc-950 border border-zinc-700 rounded shadow-xl text-sm py-1">
-        <button type="button" class="block w-full text-left px-3 py-2 hover:bg-zinc-800" @click="unlock=true; edit=false; menu=false">{{if .Unlocked}}Re-unlock…{{else}}Unlock…{{end}}</button>
-        <form method="POST" action="/datasources/{{.ID}}/sync"><button class="block w-full text-left px-3 py-2 hover:bg-zinc-800">Sync now</button></form>
-        <button type="button" class="block w-full text-left px-3 py-2 hover:bg-zinc-800" @click="edit=true; unlock=false; menu=false">Edit</button>
-        <form method="POST" action="/datasources/{{.ID}}/delete" onsubmit="return confirm('Remove this datasource?')"><button class="block w-full text-left px-3 py-2 hover:bg-zinc-800 text-red-400">Delete</button></form>
-      </div>
-      <form x-show="edit" method="POST" action="/datasources" class="space-y-2 border-t border-zinc-800 pt-3">
-        <input type="hidden" name="id" value="{{.ID}}"/>
-        <input name="name" value="{{.Name}}" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-        <input name="server_url" type="url" value="{{.ServerURL}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-        <input name="email" type="email" value="{{.Email}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-        <input name="vault_url" type="url" value="{{.VaultURL}}" placeholder="Vaultwarden URL" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-        <button class="py-2 px-3 bg-zinc-700 rounded text-sm">Save</button>
       </form>
-      <form x-show="unlock" x-cloak method="POST" action="/datasources/{{.ID}}/connect" class="space-y-3 border-t border-zinc-800 pt-3">
-        <p class="text-xs text-zinc-500">Unlocks catalog + Shared/Private vault until you quit. Optional: <code class="text-zinc-400">REMOTELY_LOCK_MINUTES=30</code>.</p>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input name="password" type="password" placeholder="Datasource password" required class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-          <input name="totp" placeholder="TOTP (optional)" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded"/>
-        </div>
-        <div class="flex gap-2">
-          <button class="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 rounded font-medium">Unlock</button>
-          <button name="offline" value="1" class="px-4 py-2 bg-zinc-700 rounded">Offline</button>
-        </div>
-      </form>
-    </li>
-  {{else}}<li class="text-sm text-zinc-500">No datasources yet - add a connection server above.</li>{{end}}</ul>
+    </div>
+  </div>
 </div>{{end}}
 
 {{define "dashboard"}}<div class="space-y-6">
 {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded px-3 py-2 whitespace-pre-wrap">{{.Error}}</p>{{end}}
-<form method="POST" action="/import/rdm" enctype="multipart/form-data" class="max-w-md space-y-3 p-4 bg-zinc-900 rounded border border-zinc-800">
-  <h3 class="text-sm font-medium">Import Remote Desktop Manager</h3>
-  <p class="text-xs text-zinc-500">JSON-Export (File → Export) wird unter Connections als Ordnerbaum angelegt und auf den aktiven Server synchronisiert. Verschlüsselte Passwörter/Keys aus dem Export werden nicht übernommen.</p>
-  <input type="file" name="file" accept="application/json,.json" required class="block w-full text-sm text-zinc-300"/>
-  <button class="w-full py-2 bg-emerald-700 hover:bg-emerald-600 rounded text-sm">Import JSON</button>
-</form>
+<p class="text-sm text-zinc-500">Choose a folder in the sidebar, or open Settings to import connections.</p>
+</div>{{end}}
+
+{{define "settings"}}<div class="max-w-5xl space-y-10">
+  {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded-lg px-3 py-2 whitespace-pre-wrap">{{.Error}}</p>{{end}}
+  {{if .Notice}}<p class="text-emerald-400 text-sm bg-emerald-950/30 border border-emerald-900/40 rounded-lg px-3 py-2">{{.Notice}}</p>{{end}}
+
+  <section class="space-y-4" id="tools">
+    <div>
+      <p class="text-[11px] uppercase tracking-wider text-zinc-500">Tools</p>
+      <h2 class="text-lg font-semibold mt-1">Import connections</h2>
+      <p class="text-sm text-zinc-500 mt-1">JSON export is imported into Shared or Private — the two catalogs stay separate. Encrypted passwords from the export are not copied.</p>
+    </div>
+    <form method="POST" action="/import/rdm" enctype="multipart/form-data" class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-4">
+      <div>
+        <p class="text-xs text-zinc-500 mb-2">Import into</p>
+        <div class="flex flex-wrap gap-2">
+          <label class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-950 cursor-pointer has-[:checked]:border-emerald-600 has-[:checked]:bg-emerald-950/30">
+            <input type="radio" name="vault" value="shared" checked class="accent-emerald-500"/>
+            <span class="text-sm">Shared</span>
+          </label>
+          <label class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-950 cursor-pointer has-[:checked]:border-emerald-600 has-[:checked]:bg-emerald-950/30">
+            <input type="radio" name="vault" value="private" class="accent-emerald-500"/>
+            <span class="text-sm">Private</span>
+          </label>
+        </div>
+      </div>
+      <input type="file" name="file" accept="application/json,.json" required class="block w-full text-sm text-zinc-300"/>
+      <button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Import JSON</button>
+    </form>
+  </section>
+
+  <section class="space-y-4" id="datasource">
+    <div>
+      <p class="text-[11px] uppercase tracking-wider text-zinc-500">Settings</p>
+      <h2 class="text-lg font-semibold mt-1">Datasource</h2>
+      <p class="text-sm text-zinc-500 mt-1">{{if .Desktop}}Connection servers for catalog sync and vault snapshots. Unlock once per session.{{else}}This browser is talking to this Remotely server.{{end}}</p>
+    </div>
+    {{if .Desktop}}
+    {{template "datasources_body" .Datasources}}
+    {{else}}
+    <div class="rounded-xl border border-zinc-800/80 bg-zinc-900/40 overflow-hidden">
+      <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="font-medium text-zinc-100">Remotely server</p>
+          <p class="text-xs text-zinc-500 font-mono mt-0.5">{{.Host}}</p>
+        </div>
+        <span class="inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-950/60 text-emerald-300 border border-emerald-900/50">Active</span>
+      </div>
+    </div>
+    {{end}}
+  </section>
+
+  <section class="space-y-3" id="account">
+    <h2 class="text-lg font-semibold">Account</h2>
+    <p class="text-sm text-zinc-400">{{if .UserEmail}}{{.UserEmail}}{{else}}Signed in{{end}}</p>
+    <div class="flex flex-wrap gap-2">
+      <a href="/audit" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">Audit log</a>
+      <a href="/settings/totp" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">TOTP</a>
+    </div>
+  </section>
 </div>{{end}}
 
 {{define "import_result"}}<div class="max-w-xl space-y-4">
 <h2 class="text-xl">Import finished</h2>
-<p class="text-sm text-zinc-400">Created {{.CreatedFolders}} folders / {{.CreatedItems}} items. Updated {{.UpdatedFolders}} folders / {{.UpdatedItems}} items.</p>
+<p class="text-sm text-zinc-400">Imported into <strong class="text-zinc-200">{{if .Vault}}{{.Vault}}{{else}}Shared{{end}}</strong>. Created {{.CreatedFolders}} folders / {{.CreatedItems}} items. Updated {{.UpdatedFolders}} folders / {{.UpdatedItems}} items.</p>
 <ul class="text-sm grid grid-cols-2 gap-1 text-zinc-300">
   <li>Folders: {{.Folders}}</li><li>RDP: {{.RDP}}</li>
   <li>SSH: {{.SSH}}</li><li>Web: {{.Web}}</li>
@@ -699,113 +903,25 @@ function catalogSidebar(tree) {
   <li>Sync: {{.Sync}}</li><li>Skipped: {{.Skipped}}</li>
 </ul>
 {{if .Warnings}}<div class="text-xs text-amber-300 space-y-1 max-h-48 overflow-auto">{{range .Warnings}}<p>{{.}}</p>{{end}}</div>{{end}}
-<a href="/" class="inline-block px-4 py-2 bg-emerald-700 rounded text-sm">Open Connections</a>
+<a href="{{if .Dest}}{{.Dest}}{{else}}/{{end}}" class="inline-block px-4 py-2 bg-emerald-700 rounded text-sm">Open catalog</a>
+<a href="/settings#tools" class="inline-block px-4 py-2 text-sm text-zinc-400 hover:text-zinc-200">Back to Settings</a>
 </div>{{end}}
 
-{{define "folder"}}<div class="space-y-6" x-data="{ typ: 'rdp', vpnMode: 'inherit', folderVpn: '{{if .Folder.VPNMode}}{{.Folder.VPNMode}}{{else}}inherit{{end}}', panel: '' }">
-  <div class="flex flex-wrap items-end justify-between gap-4">
-    <div>
-      <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">Folder</p>
-      <h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Folder.Name}}</h2>
-      <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.FolderCount}} folders</span>
-        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.ItemCount}} entries</span>
-        {{if .EffectiveVPN}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-900/60 text-emerald-300">VPN {{.EffectiveVPN}}</span>{{else}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">VPN inherit</span>{{end}}
-      </div>
-    </div>
-    <div class="flex flex-wrap gap-2">
-      <button type="button" @click="panel = panel === 'add' ? '' : 'add'" class="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">Add entry</button>
-      <button type="button" @click="panel = panel === 'folder' ? '' : 'folder'" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">Add folder</button>
-      <button type="button" @click="panel = panel === 'vpn' ? '' : 'vpn'" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">VPN</button>
-      {{if .ShowImport}}<button type="button" @click="panel = panel === 'import' ? '' : 'import'" class="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700">Import</button>{{end}}
+{{define "folder"}}<div class="space-y-6">
+  <div>
+    {{if .ShowTitle}}<h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Folder.Name}}</h2>{{end}}
+    <div class="{{if .ShowTitle}}mt-2 {{end}}flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+      <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.FolderCount}} folders</span>
+      <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.ItemCount}} entries</span>
+      {{if .EffectiveVPN}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-900/60 text-emerald-300">VPN {{.EffectiveVPN}}</span>{{else}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">VPN inherit</span>{{end}}
+      {{if .Caps.VaultUnlock}}{{if .Private}}<a href="/vault/logins" class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-emerald-300">Synced logins</a>{{else}}<a href="/vault/shared" class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-emerald-300">Synced logins</a>{{end}}{{end}}
     </div>
   </div>
-
-  <div x-show="panel === 'vpn'" x-cloak class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-3">
-    <p class="text-xs text-zinc-500">Folder VPN policy (inherited by entries unless overridden).</p>
-    <form method="POST" action="/folders/{{.Folder.ID}}" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-      <input type="hidden" name="row_version" value="{{.Folder.RowVersion}}"/>
-      <input name="name" value="{{.Folder.Name}}" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <select name="vpn_mode" x-model="folderVpn" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="inherit" {{if eqMode .Folder.VPNMode "inherit"}}selected{{end}}>Inherited (parent folder)</option>
-        <option value="none" {{if eqMode .Folder.VPNMode "none"}}selected{{end}}>No VPN</option>
-        <option value="specific" {{if eqMode .Folder.VPNMode "specific"}}selected{{end}}>This VPN…</option>
-      </select>
-      <select name="vpn_item_id" x-show="folderVpn === 'specific'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="">Select VPN</option>
-        {{range .VPNItems}}<option value="{{.ID}}" {{if eq .ID (deref $.Folder.VPNItemID)}}selected{{end}}>{{.Name}}</option>{{end}}
-      </select>
-      <button class="sm:col-span-2 py-2 bg-zinc-700 hover:bg-zinc-600 rounded-lg text-sm">Save</button>
-    </form>
-  </div>
-
-  <div x-show="panel === 'add'" x-cloak class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-3">
-    <p class="text-xs text-zinc-500">Choose an entry type. Bitwarden Sync lives in this folder as the source for Private vault pulls.</p>
-    <form method="POST" action="/items" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-      <input type="hidden" name="org_id" value="{{.Folder.OrgID}}"/>
-      <input type="hidden" name="folder_id" value="{{.Folder.ID}}"/>
-      <input name="name" placeholder="Name" required class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <select name="type" x-model="typ" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="rdp">RDP</option>
-        <option value="ssh">SSH</option>
-        <option value="web">Web</option>
-        <option value="vpn">VPN</option>
-        <option value="credential">Credential</option>
-        <option value="sync">Bitwarden Sync</option>
-      </select>
-      <input name="host" placeholder="Host" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="port" placeholder="Port" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="username" placeholder="Username" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="url" placeholder="https://…" x-show="typ === 'web'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <select name="provider" x-show="typ === 'vpn'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="wireguard">WireGuard</option>
-        <option value="openvpn">OpenVPN</option>
-      </select>
-      <input name="config_name" placeholder="VPN config path / name" x-show="typ === 'vpn'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="vault_url" type="url" placeholder="Vaultwarden URL" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="email" type="email" placeholder="Vaultwarden email" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <input name="notes" placeholder="Notes (optional)" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <textarea name="settings_json" rows="3" placeholder='{"notes":"optional"}' x-show="typ === 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono"></textarea>
-      <select name="vpn_mode" x-model="vpnMode" x-show="typ !== 'vpn' && typ !== 'sync' && typ !== 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="inherit">VPN: inherited</option>
-        <option value="none">VPN: none</option>
-        <option value="specific">VPN: this entry…</option>
-      </select>
-      <select name="vpn_item_id" x-show="typ !== 'vpn' && typ !== 'sync' && typ !== 'credential' && vpnMode === 'specific'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="">Select VPN</option>
-        {{range .VPNItems}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
-      </select>
-      <input name="vault_search" placeholder="Vault search (e.g. #ARCNET_SSH)" x-show="typ !== 'sync' && typ !== 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
-        hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-create" hx-include="this"/>
-      <div id="vault-hits-create" class="sm:col-span-2 max-h-32 overflow-auto border border-zinc-800 rounded-lg" x-show="typ !== 'sync' && typ !== 'credential'"></div>
-      <input type="hidden" name="credential_cipher_id" value=""/>
-      <button class="sm:col-span-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Create entry</button>
-    </form>
-  </div>
-
-  <div x-show="panel === 'folder'" x-cloak class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800">
-    <form method="POST" action="/folders" class="flex flex-col sm:flex-row gap-2">
-      <input type="hidden" name="org_id" value="{{.Folder.OrgID}}"/>
-      <input type="hidden" name="parent_id" value="{{.Folder.ID}}"/>
-      <input name="name" placeholder="Subfolder name" required class="flex-1 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <button class="px-4 py-2 bg-zinc-700 hover:bg-zinc-600 rounded-lg text-sm">Create folder</button>
-    </form>
-  </div>
-
-  {{if .ShowImport}}
-  <div x-show="panel === 'import'" x-cloak class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-3">
-    <p class="text-xs text-zinc-500">Import a connection JSON export into this root folder.</p>
-    <form method="POST" action="/import/rdm" enctype="multipart/form-data" class="space-y-3">
-      <input type="file" name="file" accept="application/json,.json" required class="block w-full text-sm text-zinc-300"/>
-      <button class="w-full py-2 bg-emerald-700 hover:bg-emerald-600 rounded-lg text-sm">Import JSON</button>
-    </form>
-  </div>
-  {{end}}
 
   {{if or .ChildCards .Items}}
   <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
     {{range .ChildCards}}
-    <a href="/folders/{{.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
+    <a href="{{$.RoutePrefix}}/folders/{{.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
       <div class="flex items-start gap-3">
         <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg .IconRef}}</span>
         <div class="min-w-0 flex-1">
@@ -816,7 +932,7 @@ function catalogSidebar(tree) {
     </a>
     {{end}}
     {{range .Items}}
-    <a href="/items/{{.Item.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
+    <a href="{{$.RoutePrefix}}/items/{{.Item.ID}}" class="group rounded-xl border border-zinc-800/80 bg-zinc-900/50 hover:border-emerald-700/50 hover:bg-zinc-900 p-4 transition-colors">
       <div class="flex items-start gap-3">
         <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg (typeIcon .Item.Type)}}</span>
         <div class="min-w-0 flex-1">
@@ -833,7 +949,7 @@ function catalogSidebar(tree) {
   {{else}}
   <div class="rounded-xl border border-dashed border-zinc-800 px-6 py-12 text-center">
     <p class="text-sm text-zinc-400">This folder is empty.</p>
-    <p class="text-xs text-zinc-600 mt-1">Add an entry or subfolder to get started.</p>
+    <p class="text-xs text-zinc-600 mt-1">Use + in the sidebar to add a folder or connection.</p>
   </div>
   {{end}}
 </div>{{end}}
@@ -850,7 +966,7 @@ function catalogSidebar(tree) {
       <button type="button" @click="runSync = !runSync" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Run sync</button>
       {{else if and .Caps.Connect (ne (printf "%s" .Item.Type) "credential")}}
       <form method="POST" action="/items/{{.Item.ID}}/connect"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
-      {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
+      {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
       {{else if not .Caps.Connect}}<a href="{{.DeepLink}}" class="inline-block px-4 py-2 bg-zinc-800 rounded-lg border border-zinc-600 text-sm">Open in Desktop App</a>{{end}}
       <button type="button" @click="edit = !edit" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700" x-text="edit ? 'Close edit' : 'Edit'"></button>
     </div>
@@ -863,7 +979,7 @@ function catalogSidebar(tree) {
   {{if eqType .Item.Type "sync"}}
   <div x-show="runSync" x-cloak class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-3">
     <p class="text-xs text-zinc-500">Pull personal + org logins from Vaultwarden into the encrypted Private/Shared vault snapshot. Master password is not stored.</p>
-    <form method="POST" action="/items/{{.Item.ID}}/bitwarden-sync" class="space-y-2">
+    <form method="POST" action="{{.RoutePrefix}}/items/{{.Item.ID}}/bitwarden-sync" class="space-y-2">
       <input name="url" type="url" value="{{.VaultURL}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.SyncEmail}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="password" type="password" placeholder="Vaultwarden master password" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
@@ -903,7 +1019,7 @@ function catalogSidebar(tree) {
 
   <div x-show="edit" x-cloak class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
     <p class="text-xs uppercase tracking-wider text-zinc-500 mb-3">Edit entry</p>
-    <form method="POST" action="/items/{{.Item.ID}}" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+    <form method="POST" action="{{.RoutePrefix}}/items/{{.Item.ID}}" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
       <input type="hidden" name="org_id" value="{{.Item.OrgID}}"/>
       <input type="hidden" name="folder_id" value="{{.Item.FolderID}}"/>
       <input type="hidden" name="row_version" value="{{.Item.RowVersion}}"/>
@@ -1020,7 +1136,7 @@ function catalogSidebar(tree) {
     </div>
     <div class="flex gap-1 shrink-0 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800">
       <a href="/vault/shared" class="text-xs px-3 py-1.5 rounded-md {{if .Shared}}bg-emerald-600/90 text-white{{else}}text-zinc-400 hover:text-zinc-200{{end}}">Shared</a>
-      <a href="/vault" class="text-xs px-3 py-1.5 rounded-md {{if not .Shared}}bg-emerald-600/90 text-white{{else}}text-zinc-400 hover:text-zinc-200{{end}}">Private</a>
+      <a href="/vault/logins" class="text-xs px-3 py-1.5 rounded-md {{if not .Shared}}bg-emerald-600/90 text-white{{else}}text-zinc-400 hover:text-zinc-200{{end}}">Private</a>
     </div>
   </div>
 {{if .HasSnapshot}}<p class="text-xs text-zinc-500">Encrypted snapshot{{if .SnapshotAt}} · {{.SnapshotAt}}{{end}}</p>{{end}}
@@ -1051,7 +1167,7 @@ function catalogSidebar(tree) {
     </form>
   </div>
   {{end}}
-  <form method="GET" action="{{if .Shared}}/vault/shared{{else}}/vault{{end}}" class="flex gap-2">
+  <form method="GET" action="{{if .Shared}}/vault/shared{{else}}/vault/logins{{end}}" class="flex gap-2">
     <input name="q" value="" placeholder="{{if .Shared}}Filter shared logins…{{else}}Filter private logins…{{end}}" class="flex-1 px-3 py-2 bg-zinc-900 border border-zinc-700/80 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/40"/>
     <button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm">Search</button>
   </form>

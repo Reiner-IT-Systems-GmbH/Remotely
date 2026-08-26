@@ -101,3 +101,70 @@ func TestUserVaultSnapshotRoundTrip(t *testing.T) {
 		t.Fatal("expected updated_at")
 	}
 }
+
+func TestPrivateCatalogIsolatedFromShared(t *testing.T) {
+	dir := t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "scope.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	user, err := st.EnsureDevAdmin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(context.Background())
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	now := user.CreatedAt
+	privFolder := &models.Folder{
+		ID: "priv-1", OrgID: orgs[0].ID, OwnerUserID: &user.ID, Name: "Private",
+		IconKind: models.IconKindLucide, IconRef: "lock", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateFolder(context.Background(), privFolder); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateItem(context.Background(), &models.Item{
+		ID: "priv-item", OrgID: orgs[0].ID, OwnerUserID: &user.ID, FolderID: privFolder.ID,
+		Name: "My SSH", Type: models.ItemTypeSSH, Settings: []byte(`{}`),
+		VPNMode: models.VPNModeInherit, RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sharedFolders, err := st.ListFolders(context.Background(), orgs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range sharedFolders {
+		if f.ID == privFolder.ID || (f.OwnerUserID != nil && *f.OwnerUserID != "") {
+			t.Fatalf("shared list leaked private folder %+v", f)
+		}
+	}
+	privFolders, err := st.ListPrivateFolders(context.Background(), orgs[0].ID, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(privFolders) != 1 || privFolders[0].ID != privFolder.ID {
+		t.Fatalf("private folders %+v", privFolders)
+	}
+
+	sharedItems, err := st.ListItemsByOrg(context.Background(), orgs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range sharedItems {
+		if it.ID == "priv-item" {
+			t.Fatal("shared item list leaked private item")
+		}
+	}
+	privItems, err := st.ListPrivateItemsByUser(context.Background(), orgs[0].ID, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(privItems) != 1 || privItems[0].ID != "priv-item" {
+		t.Fatalf("private items %+v", privItems)
+	}
+}

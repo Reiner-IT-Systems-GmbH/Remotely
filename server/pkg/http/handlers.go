@@ -164,34 +164,53 @@ func (h *Handlers) Dashboard(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/folders/"+dest.ID, http.StatusSeeOther)
 		return
 	}
-	h.renderShell(r, "Connections", "dashboard", templates.RenderToString(templates.DashboardContent(nil, r.URL.Query().Get("error"))), "", "").Render(r.Context(), w)
+	h.renderShell(r, "", "dashboard", templates.RenderToString(templates.DashboardContent(nil, r.URL.Query().Get("error"))), "", "").Render(r.Context(), w)
 }
 
 func (h *Handlers) ImportRDM(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	raw, err := readImportJSON(r)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
 	exp, err := rdmimport.Parse(raw)
 	if err != nil {
-		http.Error(w, err.Error(), 400)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
 	orgs, _ := h.store.ListOrganizations(r.Context())
 	if len(orgs) == 0 {
-		http.Error(w, "no organization", 500)
+		http.Redirect(w, r, "/settings?error="+urlQuery("no organization"), http.StatusSeeOther)
 		return
 	}
-	existing, _ := h.store.ListFolders(r.Context(), orgs[0].ID)
 	plan := rdmimport.BuildPlan(orgs[0].ID, exp)
-	if root := rdmimport.FindConnectionsRoot(existing); root != nil {
+	claims := claimsFrom(r.Context())
+	dest := "/"
+	target := strings.TrimSpace(r.FormValue("vault"))
+	if target == "private" {
+		if claims == nil {
+			http.Redirect(w, r, "/settings?error="+urlQuery("sign in required for a private import"), http.StatusSeeOther)
+			return
+		}
+		root, err := h.ensurePrivateRoot(r.Context(), claims.UserID)
+		if err != nil {
+			http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
+			return
+		}
+		rdmimport.RekeyPlan(&plan)
 		rdmimport.NestUnder(&plan, *root)
+		rdmimport.StampOwner(&plan, claims.UserID)
+		dest = "/vault"
+	} else {
+		existing, _ := h.store.ListFolders(r.Context(), orgs[0].ID)
+		if root := rdmimport.FindConnectionsRoot(existing); root != nil {
+			rdmimport.NestUnder(&plan, *root)
+		}
 	}
 	res, err := rdmimport.Apply(r.Context(), h.store, orgs[0].ID, plan)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		http.Redirect(w, r, "/settings?error="+urlQuery(err.Error()), http.StatusSeeOther)
 		return
 	}
 	h.enqueueImport(r.Context(), plan)
@@ -202,15 +221,24 @@ func (h *Handlers) ImportRDM(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	claims := claimsFrom(r.Context())
-	_ = h.audit.Log(r.Context(), claims.UserID, "import.rdm", orgs[0].ID, fmt.Sprintf("folders=%d items=%d", res.CreatedFolders+res.UpdatedFolders, res.CreatedItems+res.UpdatedItems), "")
-	h.renderShell(r, "Import", "dashboard", templates.RenderToString(templates.ImportResult(templates.ImportPage{
+	actor := ""
+	if claims != nil {
+		actor = claims.UserID
+	}
+	_ = h.audit.Log(r.Context(), actor, "import.rdm", orgs[0].ID, fmt.Sprintf("vault=%s folders=%d items=%d", target, res.CreatedFolders+res.UpdatedFolders, res.CreatedItems+res.UpdatedItems), "")
+	page := templates.ImportPage{
 		CreatedFolders: res.CreatedFolders, UpdatedFolders: res.UpdatedFolders,
 		CreatedItems: res.CreatedItems, UpdatedItems: res.UpdatedItems,
 		Folders: res.Stats.Folders, RDP: res.Stats.RDP, SSH: res.Stats.SSH, Web: res.Stats.Web,
 		VPN: res.Stats.VPN, Credentials: res.Stats.Credentials, Sync: res.Stats.Sync,
-		Skipped: res.Stats.Skipped, Warnings: res.Stats.Warnings,
-	})), "", "").Render(r.Context(), w)
+		Skipped: res.Stats.Skipped, Warnings: res.Stats.Warnings, Dest: dest,
+	}
+	if target == "private" {
+		page.Vault = "Private"
+	} else {
+		page.Vault = "Shared"
+	}
+	h.renderShell(r, "Import", "settings", templates.RenderToString(templates.ImportResult(page)), "", "").Render(r.Context(), w)
 }
 
 func (h *Handlers) enqueueImport(ctx context.Context, plan rdmimport.Plan) {
@@ -263,16 +291,17 @@ func (h *Handlers) FolderView(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if folderIsPrivate(folder) {
+		http.Redirect(w, r, "/vault/folders/"+folderID, http.StatusSeeOther)
+		return
+	}
 	claims := claimsFrom(r.Context())
 	groupIDs, _ := h.store.ListUserGroupIDs(r.Context(), claims.UserID, folder.OrgID)
 	if _, err := h.store.EffectiveRole(r.Context(), folderID, groupIDs); err != nil && !claims.IsAdmin {
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	items, _ := h.store.ListItems(r.Context(), folderID)
-	folders, _ := h.store.ListFolders(r.Context(), folder.OrgID)
-	orgItems, _ := h.store.ListItemsByOrg(r.Context(), folder.OrgID)
-	h.renderShell(r, folder.Name, "catalog", templates.RenderToString(templates.FolderContent(folderPage(folder, folders, items, orgItems, h.caps()))), folder.ID, "").Render(r.Context(), w)
+	h.renderFolderPage(w, r, folder, "catalog", "")
 }
 
 func (h *Handlers) ItemView(w http.ResponseWriter, r *http.Request) {
@@ -282,22 +311,11 @@ func (h *Handlers) ItemView(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	folders, _ := h.store.ListFolders(r.Context(), item.OrgID)
-	orgItems, _ := h.store.ListItemsByOrg(r.Context(), item.OrgID)
-	page := itemPage(item, folders, orgItems, h.caps())
-	page.Error = r.URL.Query().Get("error")
-	page.Notice = r.URL.Query().Get("ok")
-	page.Edit = r.URL.Query().Get("edit") == "1"
-	page.Audit = h.auditRowsForItem(r.Context(), item)
-	if item.Type == models.ItemTypeSync && page.VaultURL == "" {
-		page.VaultURL = h.activeVaultURL()
+	if itemIsPrivate(item) {
+		http.Redirect(w, r, "/vault/items/"+itemID, http.StatusSeeOther)
+		return
 	}
-	if item.Type == models.ItemTypeSync && page.SyncEmail == "" {
-		if claims := claimsFrom(r.Context()); claims != nil {
-			page.SyncEmail = claims.Email
-		}
-	}
-	h.renderShell(r, item.Name, "catalog", templates.RenderToString(templates.ItemDetail(page)), item.FolderID, item.ID).Render(r.Context(), w)
+	h.renderItemPage(w, r, item, "catalog", "")
 }
 
 func (h *Handlers) CreateFolder(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +340,15 @@ func (h *Handlers) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pid := r.FormValue("parent_id"); pid != "" {
+		parent, err := h.store.GetFolder(r.Context(), pid)
+		if err != nil {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		if folderIsPrivate(parent) {
+			http.Error(w, "forbidden", 403)
+			return
+		}
 		f.ParentID = &pid
 	}
 	if f.VPNMode == models.VPNModeSpecific {
@@ -344,6 +371,10 @@ func (h *Handlers) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 	folder, err := h.store.GetFolder(r.Context(), chi.URLParam(r, "folderID"))
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if folderIsPrivate(folder) {
+		http.Error(w, "forbidden", 403)
 		return
 	}
 	if name := strings.TrimSpace(r.FormValue("name")); name != "" {
@@ -373,6 +404,15 @@ func (h *Handlers) CreateItem(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	item := itemFromForm(r)
+	folder, err := h.store.GetFolder(r.Context(), item.FolderID)
+	if err != nil {
+		http.Error(w, "forbidden", 403)
+		return
+	}
+	if folderIsPrivate(folder) {
+		http.Error(w, "forbidden", 403)
+		return
+	}
 	item.ID = uuid.NewString()
 	item.RowVersion = 1
 	item.UpdatedAt = now
@@ -402,6 +442,10 @@ func (h *Handlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 	existing, err := h.store.GetItem(r.Context(), chi.URLParam(r, "itemID"))
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if itemIsPrivate(existing) {
+		http.Error(w, "forbidden", 403)
 		return
 	}
 	next := itemFromForm(r)
@@ -621,7 +665,8 @@ func itemFromForm(r *http.Request) *models.Item {
 	return item
 }
 
-func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems []models.Item, caps models.Capabilities) templates.FolderPage {
+func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems []models.Item, caps models.Capabilities, routePrefix string) templates.FolderPage {
+	private := routePrefix == "/vault"
 	vpnItems := vpnOnly(orgItems)
 	eff := connect.VPNItemByID(connect.EffectiveFolderVPN(folder.ID, folders), orgItems)
 	rows := make([]templates.ItemRow, 0, len(items))
@@ -682,17 +727,19 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 	return templates.FolderPage{
 		Folder: folder, Nav: folderNav(folders, folder.ID), Items: rows, Children: children,
 		ChildCards: childCards, VPNItems: vpnItems, Caps: caps, EffectiveVPN: itemName(eff),
-		ShowImport: folder.ParentID == nil || *folder.ParentID == "",
+		RoutePrefix: routePrefix, Private: private,
+		ShowImport: !private && (folder.ParentID == nil || *folder.ParentID == ""),
+		ShowTitle:   !isCatalogRootFolder(folder),
 		FolderCount: len(children), ItemCount: len(rows),
 	}
 }
 
-func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item, caps models.Capabilities) templates.ItemPage {
+func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item, caps models.Capabilities, routePrefix string) templates.ItemPage {
 	eff := connect.VPNItemByID(connect.EffectiveItemVPN(*item, folders), orgItems)
 	page := templates.ItemPage{
 		Item: item, Caps: caps, DeepLink: fmt.Sprintf("remotely://item/%s", item.ID),
 		VPNItems: vpnOnly(orgItems), EffectiveVPN: itemName(eff),
-		VPNLabel: vpnModeLabel(item.VPNMode, eff),
+		VPNLabel: vpnModeLabel(item.VPNMode, eff), RoutePrefix: routePrefix,
 	}
 	var raw map[string]interface{}
 	_ = json.Unmarshal(item.Settings, &raw)
@@ -857,31 +904,65 @@ func (h *Handlers) CommandPaletteSearch(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query().Get("q")
 	orgs, _ := h.store.ListOrganizations(r.Context())
 	var results []templates.SearchResult
+	private := catalogSearchIsPrivate(r)
 	if len(orgs) > 0 {
-		folders, _ := h.store.ListFolders(r.Context(), orgs[0].ID)
+		var folders []models.Folder
+		folderBase, itemBase := "/folders/", "/items/"
+		if private {
+			if claims := claimsFrom(r.Context()); claims != nil {
+				folders, _ = h.store.ListPrivateFolders(r.Context(), orgs[0].ID, claims.UserID)
+			}
+			folderBase, itemBase = "/vault/folders/", "/vault/items/"
+		} else {
+			folders, _ = h.store.ListFolders(r.Context(), orgs[0].ID)
+		}
+		folders = foldersInScope(folders, private)
 		for _, f := range folders {
 			if q == "" || strings.Contains(strings.ToLower(f.Name), strings.ToLower(q)) {
-				results = append(results, templates.SearchResult{Label: f.Name, Href: "/folders/" + f.ID, Kind: "folder"})
+				results = append(results, templates.SearchResult{Label: f.Name, Href: folderBase + f.ID, Kind: "folder"})
 			}
 		}
 		for _, folder := range folders {
 			items, _ := h.store.ListItems(r.Context(), folder.ID)
+			items = itemsInScope(items, private)
 			for _, it := range items {
 				if q == "" || strings.Contains(strings.ToLower(it.Name), strings.ToLower(q)) {
-					results = append(results, templates.SearchResult{Label: it.Name, Href: "/items/" + it.ID, Kind: string(it.Type)})
+					results = append(results, templates.SearchResult{Label: it.Name, Href: itemBase + it.ID, Kind: string(it.Type)})
 				}
 			}
 		}
 	}
 	if h.caps().VaultUnlock && h.vault != nil && h.vault.Unlocked() && q != "" {
-		for _, hit := range h.vault.SearchPersonal(q) {
-			results = append(results, templates.SearchResult{Label: hit.Name + " · " + hit.Username, Href: "/vault", Kind: "vault"})
+		hits := h.vault.SearchShared(q)
+		href := "/vault/shared"
+		if private {
+			hits = h.vault.SearchPersonal(q)
+			href = "/vault/logins"
+		}
+		for _, hit := range hits {
+			results = append(results, templates.SearchResult{Label: hit.Name + " · " + hit.Username, Href: href, Kind: "vault"})
 		}
 	}
 	if len(results) > 40 {
 		results = results[:40]
 	}
 	templates.CommandPaletteResults(results).Render(r.Context(), w)
+}
+
+func catalogSearchIsPrivate(r *http.Request) bool {
+	ref := r.Header.Get("Referer")
+	if ref == "" {
+		return false
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		return false
+	}
+	path := u.Path
+	if strings.HasPrefix(path, "/vault/shared") {
+		return false
+	}
+	return strings.HasPrefix(path, "/vault")
 }
 
 func (h *Handlers) SyncDelta(w http.ResponseWriter, r *http.Request) {
@@ -899,8 +980,32 @@ func (h *Handlers) SyncDelta(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if claims := claimsFrom(r.Context()); claims != nil {
+		delta.Folders = filterCatalogForUser(delta.Folders, claims.UserID)
+		delta.Items = filterCatalogItemsForUser(delta.Items, claims.UserID)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(delta)
+}
+
+func filterCatalogForUser(folders []models.Folder, userID string) []models.Folder {
+	out := make([]models.Folder, 0, len(folders))
+	for _, f := range folders {
+		if f.OwnerUserID == nil || *f.OwnerUserID == "" || *f.OwnerUserID == userID {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func filterCatalogItemsForUser(items []models.Item, userID string) []models.Item {
+	out := make([]models.Item, 0, len(items))
+	for _, it := range items {
+		if it.OwnerUserID == nil || *it.OwnerUserID == "" || *it.OwnerUserID == userID {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 func (h *Handlers) SyncPush(w http.ResponseWriter, r *http.Request) {
@@ -995,10 +1100,18 @@ func (h *Handlers) VaultSearch(w http.ResponseWriter, r *http.Request) {
 	if q == "" {
 		q = r.URL.Query().Get("vault_search")
 	}
-	templates.VaultSearchResults(h.vault.SearchPersonal(q), true).Render(r.Context(), w)
+	hits := h.vault.SearchShared(q)
+	if catalogSearchIsPrivate(r) {
+		hits = h.vault.SearchPersonal(q)
+	}
+	templates.VaultSearchResults(hits, true).Render(r.Context(), w)
 }
 
 func (h *Handlers) VaultPage(w http.ResponseWriter, r *http.Request) {
+	h.PrivateVaultRoot(w, r)
+}
+
+func (h *Handlers) VaultLoginsPage(w http.ResponseWriter, r *http.Request) {
 	h.vaultView(w, r, false)
 }
 
