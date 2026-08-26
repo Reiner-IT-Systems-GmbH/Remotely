@@ -809,9 +809,7 @@ func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, er
 	case models.ItemTypeSSH:
 		sessionID, sessErr = d.openEmbeddedSSH(item)
 	case models.ItemTypeWeb:
-		var settings models.WebSettings
-		_ = json.Unmarshal(item.Settings, &settings)
-		sessErr = openHTTP(settings.URL)
+		sessionID, sessErr = d.openEmbeddedWeb(item)
 	default:
 		var settings models.RDPSettings
 		_ = json.Unmarshal(item.Settings, &settings)
@@ -876,6 +874,19 @@ func (d *DesktopApp) openEmbeddedSSH(item *models.Item) (string, error) {
 	return info.ID, nil
 }
 
+func (d *DesktopApp) openEmbeddedWeb(item *models.Item) (string, error) {
+	var settings models.WebSettings
+	_ = json.Unmarshal(item.Settings, &settings)
+	if d.termHub == nil {
+		return "", fmt.Errorf("embedded browser is not available")
+	}
+	info, err := d.termHub.OpenWeb(item.Name, item.ID, settings.URL)
+	if err != nil {
+		return "", err
+	}
+	return info.ID, nil
+}
+
 func (d *DesktopApp) DisconnectVPN(ctx context.Context) error {
 	return vpn.Disconnect(ctx)
 }
@@ -890,7 +901,8 @@ func (d *DesktopApp) bringUpVPN(ctx context.Context, item *models.Item) error {
 	return vpn.Connect(ctx, vpn.Config{
 		Provider:      vsettings.Provider,
 		ConfigPath:    cfgPath,
-		Name:          item.Name,
+		ConfigText:    vsettings.ConfigText,
+		Name:          connect.CatalogVPNName(item.Name),
 		PrivateKey:    vsettings.PrivateKey,
 		PeerPublicKey: vsettings.PeerPublicKey,
 		PresharedKey:  vsettings.PresharedKey,

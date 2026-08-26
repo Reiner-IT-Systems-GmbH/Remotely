@@ -24,7 +24,16 @@ func (c *unixController) Up(ctx context.Context, cfg *Config) error {
 		}
 		return runElevated(ctx, "wg-quick", "up", cfg.confFile)
 	case "openvpn":
-		return runElevated(ctx, "openvpn", "--config", cfg.ConfigPath, "--daemon")
+		path := cfg.ConfigPath
+		if strings.TrimSpace(cfg.ConfigText) != "" {
+			p, err := writeTunnelConf(*cfg, cfg.ConfigText)
+			if err != nil {
+				return err
+			}
+			path = p
+			cfg.confFile = p
+		}
+		return runElevated(ctx, "openvpn", "--config", path, "--daemon")
 	default:
 		return fmt.Errorf("unsupported provider %s", cfg.Provider)
 	}
@@ -208,6 +217,14 @@ func resolveWireGuardArg(raw string) (string, error) {
 }
 
 func materializeWireGuard(cfg *Config) error {
+	if text := strings.TrimSpace(cfg.ConfigText); text != "" {
+		p, err := writeTunnelConf(*cfg, text)
+		if err != nil {
+			return err
+		}
+		cfg.confFile = p
+		return nil
+	}
 	if p, err := resolveWireGuardArg(cfg.ConfigPath); err == nil {
 		cfg.confFile = p
 		return nil
@@ -222,6 +239,32 @@ func materializeWireGuard(cfg *Config) error {
 	} else {
 		return fmt.Errorf("%w; connection exports usually omit the private key, so a .conf file is required", err)
 	}
+}
+
+func writeTunnelConf(cfg Config, body string) (string, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "", fmt.Errorf("empty VPN config")
+	}
+	if err := os.MkdirAll(appTunnelsDir(), 0o700); err != nil {
+		return "", err
+	}
+	name := safeIface(cfg.ConfigPath)
+	if name == "" {
+		name = safeIface(cfg.Name)
+	}
+	if name == "" {
+		name = "remotely"
+	}
+	ext := ".conf"
+	if strings.EqualFold(cfg.Provider, "openvpn") {
+		ext = ".ovpn"
+	}
+	path := filepath.Join(appTunnelsDir(), name+ext)
+	if err := os.WriteFile(path, []byte(body+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func writeEphemeralConf(cfg Config) (string, error) {

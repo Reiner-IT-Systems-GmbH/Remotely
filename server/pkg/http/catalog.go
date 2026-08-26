@@ -158,6 +158,9 @@ func catalogTree(folders []models.Folder, items []models.Item, activeFolder, act
 			node.Children = append(node.Children, build(child, depth+1))
 		}
 		for _, it := range itemsByFolder[f.ID] {
+			if it.Type == models.ItemTypeVPN {
+				continue
+			}
 			node.Children = append(node.Children, templates.CatalogNode{
 				ID: it.ID, Name: it.Name, Href: itemBase + "/" + it.ID, Kind: string(it.Type),
 				Icon: itemIcon(it.Type), Depth: depth + 1, Active: it.ID == activeItem,
@@ -171,6 +174,9 @@ func catalogTree(folders []models.Folder, items []models.Item, activeFolder, act
 	}
 	for _, it := range items {
 		if _, ok := known[it.FolderID]; ok {
+			continue
+		}
+		if it.Type == models.ItemTypeVPN {
 			continue
 		}
 		out = append(out, templates.CatalogNode{

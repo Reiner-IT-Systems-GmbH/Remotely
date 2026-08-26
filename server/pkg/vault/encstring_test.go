@@ -99,3 +99,13 @@ func TestParseEncStringRejectsEmpty(t *testing.T) {
 		t.Fatal("expected invalid")
 	}
 }
+
+func TestParseEncStringType0(t *testing.T) {
+	es, err := ParseEncString("0.aW52YWxpZA==|Y3BoZXI=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if es.Type != 0 || es.Data != "aW52YWxpZA==|Y3BoZXI=" {
+		t.Fatalf("%+v", es)
+	}
+}

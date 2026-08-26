@@ -368,9 +368,7 @@ func folderVPNItem(orgID, folderID string, c Connection, now time.Time) (models.
 	if err != nil {
 		return models.Item{}, false
 	}
-	if name == "" {
-		name = c.Name + " VPN"
-	}
+	name = connect.CatalogVPNName(name)
 	return models.Item{
 		ID:         vpnItemID(c.ID),
 		OrgID:      orgID,

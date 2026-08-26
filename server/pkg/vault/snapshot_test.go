@@ -16,11 +16,12 @@ func TestUnlockFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stretched := StretchMasterKey(mk)
 	userKey := make([]byte, 64)
 	for i := range userKey {
 		userKey[i] = byte(i + 5)
 	}
-	protected, err := EncryptType2(string(userKey), mk)
+	protected, err := EncryptType2(string(userKey), stretched)
 	if err != nil {
 		t.Fatal(err)
 	}

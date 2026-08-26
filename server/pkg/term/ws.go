@@ -29,6 +29,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, id string) {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	if s.Kind != "ssh" || s.stdout == nil {
+		http.Error(w, "not a terminal session", http.StatusBadRequest)
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

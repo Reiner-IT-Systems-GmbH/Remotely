@@ -1,6 +1,22 @@
 package connect
 
-import "github.com/rhw/remotely/server/pkg/models"
+import (
+	"strings"
+
+	"github.com/rhw/remotely/server/pkg/models"
+)
+
+// CatalogVPNName is the name shown for a VPN catalog entry.
+// Generic importer defaults (empty / vendor placeholders) become "VPN".
+func CatalogVPNName(name string) string {
+	n := strings.TrimSpace(name)
+	switch strings.ToLower(n) {
+	case "", "devolutions", "vpn devolutions":
+		return "VPN"
+	default:
+		return n
+	}
+}
 
 // EffectiveItemVPN returns the VPN item id a connection should use.
 // inherit walks parent folders (Devolutions-style); none disables; specific uses the item's VPN.

@@ -55,7 +55,7 @@ func ParseEncString(s string) (EncString, error) {
 				return EncString{}, fmt.Errorf("enc type: %w", err)
 			}
 			payload := s[dot+1:]
-			if parts := strings.Split(payload, "|"); len(parts) == 3 {
+			if parts := strings.Split(payload, "|"); len(parts) == 2 || len(parts) == 3 {
 				return EncString{Type: typ, Data: payload}, nil
 			}
 		}
@@ -83,10 +83,45 @@ func (e EncString) Decrypt(key []byte) (string, error) {
 			es = parsed
 		}
 	}
-	if es.Type != 0 && es.Type != 2 {
+	if es.Type == 0 {
+		return DecryptType0(es.Data, key)
+	}
+	if es.Type != 2 {
 		return "", fmt.Errorf("unsupported enc type %d", es.Type)
 	}
 	return DecryptType2(es.Data, key)
+}
+
+func DecryptType0(data string, key []byte) (string, error) {
+	if len(key) < 32 {
+		return "", errors.New("key too short")
+	}
+	parts := strings.Split(data, "|")
+	if len(parts) != 2 {
+		return "", errors.New("invalid type 0 enc string")
+	}
+	iv, err := base64.StdEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", err
+	}
+	ct, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key[:32])
+	if err != nil {
+		return "", err
+	}
+	if len(ct)%aes.BlockSize != 0 {
+		return "", errors.New("ciphertext not block-aligned")
+	}
+	plain := make([]byte, len(ct))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ct)
+	plain, err = pkcs7Unpad(plain)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }
 
 func DecryptType2(data string, key []byte) (string, error) {

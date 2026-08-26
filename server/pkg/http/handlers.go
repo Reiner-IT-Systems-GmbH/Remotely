@@ -54,6 +54,7 @@ type VaultRemoteAPI struct {
 
 type SessionAPI struct {
 	List  func() []term.Info
+	Get   func(id string) (term.Info, bool)
 	Close func(id string) error
 	WS    func(w http.ResponseWriter, r *http.Request, id string)
 }
@@ -79,6 +80,34 @@ func (h *Handlers) caps() models.Capabilities {
 		return h.capsFn()
 	}
 	return h.capabilities
+}
+
+func (h *Handlers) enqueueItemUpsert(ctx context.Context, itemID string) {
+	if h == nil || !h.caps().Offline {
+		return
+	}
+	item, err := h.store.GetItem(ctx, itemID)
+	if err != nil {
+		return
+	}
+	_ = h.store.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
+		ID: uuid.NewString(), ItemID: item.ID, Operation: "item.upsert",
+		Payload: mustJSON(item), CreatedAt: time.Now().UTC(),
+	})
+}
+
+func (h *Handlers) enqueueFolderUpsert(ctx context.Context, folderID string) {
+	if h == nil || !h.caps().Offline {
+		return
+	}
+	folder, err := h.store.GetFolder(ctx, folderID)
+	if err != nil {
+		return
+	}
+	_ = h.store.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
+		ID: uuid.NewString(), ItemID: folder.ID, Operation: "folder.upsert",
+		Payload: mustJSON(folder), CreatedAt: time.Now().UTC(),
+	})
 }
 
 func (h *Handlers) device() string {
@@ -391,6 +420,16 @@ func (h *Handlers) CreateFolder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if !h.bindFolderVPN(w, r, f) {
+		return
+	}
+	if f.VPNMode == models.VPNModeSpecific {
+		if err := h.store.UpdateFolder(r.Context(), f); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	h.enqueueFolderUpsert(r.Context(), f.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "folder.create", f.ID, f.Name, "")
 	http.Redirect(w, r, "/folders/"+f.ID, http.StatusSeeOther)
 }
@@ -413,9 +452,8 @@ func (h *Handlers) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 		folder.Name = name
 	}
 	folder.VPNMode = connect.NormalizeVPNMode(r.FormValue("vpn_mode"), models.VPNModeInherit)
-	folder.VPNItemID = nil
-	if folder.VPNMode == models.VPNModeSpecific {
-		folder.VPNItemID = connect.OptionalID(r.FormValue("vpn_item_id"))
+	if !h.bindFolderVPN(w, r, folder) {
+		return
 	}
 	if v := r.FormValue("row_version"); v != "" {
 		folder.RowVersion, _ = strconv.ParseInt(v, 10, 64)
@@ -424,6 +462,7 @@ func (h *Handlers) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	h.enqueueFolderUpsert(r.Context(), folder.ID)
 	claims := claimsFrom(r.Context())
 	_ = h.audit.Log(r.Context(), claims.UserID, "folder.update", folder.ID, folder.Name, "")
 	http.Redirect(w, r, "/folders/"+folder.ID, http.StatusSeeOther)
@@ -454,13 +493,16 @@ func (h *Handlers) CreateItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	if h.caps().Offline {
-		entry := &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: item.ID, Operation: "item.upsert",
-			Payload: mustJSON(item), CreatedAt: now,
-		}
-		_ = h.store.EnqueueItemOutbox(r.Context(), entry)
+	if !h.bindItemVPN(w, r, item) {
+		return
 	}
+	if item.VPNMode == models.VPNModeSpecific {
+		if err := h.store.UpdateItem(r.Context(), item); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	h.enqueueItemUpsert(r.Context(), item.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.create", item.ID, item.Name, "")
 	http.Redirect(w, r, "/folders/"+item.FolderID, http.StatusSeeOther)
 }
@@ -490,6 +532,9 @@ func (h *Handlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH || next.Type == models.ItemTypeCredential {
 		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
+	if !h.bindItemVPN(w, r, next) {
+		return
+	}
 	if existing.Type == models.ItemTypeSync && string(next.Settings) == "{}" {
 		next.Type = existing.Type
 		next.Settings = existing.Settings
@@ -504,6 +549,7 @@ func (h *Handlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	h.enqueueItemUpsert(r.Context(), next.ID)
 	claims := claimsFrom(r.Context())
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.update", next.ID, next.Name, "")
 	http.Redirect(w, r, "/items/"+next.ID, http.StatusSeeOther)
@@ -542,16 +588,43 @@ func (h *Handlers) ConnectItem(w http.ResponseWriter, r *http.Request) {
 			host = itemHost(item)
 		}
 		payload := map[string]string{"id": sessionID, "title": title, "host": host, "kind": "ssh"}
+		if item != nil && item.Type == models.ItemTypeWeb {
+			payload["kind"] = "web"
+			if u, err := term.ParseWebURL(host); err == nil {
+				payload["url"] = u.String()
+				payload["host"] = u.Host
+			}
+		} else if info, ok := h.sessionInfo(sessionID); ok {
+			payload["kind"] = info.Kind
+			if info.URL != "" {
+				payload["url"] = info.URL
+			}
+		}
+		triggers := map[string]interface{}{"sessionOpen": payload}
+		if payload["kind"] == "ssh" {
+			triggers["sshSession"] = payload
+		}
 		if r.Header.Get("HX-Request") == "true" {
 			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("HX-Trigger", string(mustJSON(map[string]interface{}{"sshSession": payload})))
+			w.Header().Set("HX-Trigger", string(mustJSON(triggers)))
 			_ = json.NewEncoder(w).Encode(payload)
 			return
 		}
-		http.Redirect(w, r, "/items/"+itemID+"?session="+url.QueryEscape(sessionID)+"&title="+url.QueryEscape(title), http.StatusSeeOther)
+		next := "/items/" + itemID + "?session=" + url.QueryEscape(sessionID) + "&title=" + url.QueryEscape(title) + "&kind=" + url.QueryEscape(payload["kind"])
+		if payload["url"] != "" {
+			next += "&url=" + url.QueryEscape(payload["url"])
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/items/"+itemID, http.StatusSeeOther)
+}
+
+func (h *Handlers) sessionInfo(id string) (term.Info, bool) {
+	if h.sessions.Get == nil {
+		return term.Info{}, false
+	}
+	return h.sessions.Get(id)
 }
 
 func mustJSONString(s string) string {
@@ -645,8 +718,9 @@ func itemFromForm(r *http.Request) *models.Item {
 	var credCipher *string
 	switch typ {
 	case models.ItemTypeVPN:
-		settings["provider"] = r.FormValue("provider")
-		settings["config_name"] = r.FormValue("config_name")
+		s := vpnSettingsFromForm(r, nil)
+		b, _ := json.Marshal(s)
+		_ = json.Unmarshal(b, &settings)
 	case models.ItemTypeWeb:
 		settings["url"] = r.FormValue("url")
 		if settings["url"] == "" {
@@ -702,11 +776,12 @@ func itemFromForm(r *http.Request) *models.Item {
 }
 
 func applyCredentialEntryForm(r *http.Request, settings map[string]interface{}) {
-	user := strings.TrimSpace(r.FormValue("username"))
-	pub := strings.TrimSpace(r.FormValue("public_key"))
+	user := credFormValue(r, "cred_username", "username")
+	pub := credFormValue(r, "cred_public_key", "public_key")
 	kind := strings.ToLower(strings.TrimSpace(r.FormValue("cred_kind")))
+	privateKey := credFormValue(r, "cred_private_key", "private_key")
 	if kind != models.CredKindSSHKey && kind != models.CredKindPassword {
-		if pub != "" || strings.TrimSpace(r.FormValue("private_key")) != "" {
+		if pub != "" || privateKey != "" {
 			kind = models.CredKindSSHKey
 		} else {
 			kind = models.CredKindPassword
@@ -715,18 +790,35 @@ func applyCredentialEntryForm(r *http.Request, settings map[string]interface{}) 
 	settings["kind"] = kind
 	settings["username"] = user
 	settings["public_key"] = pub
-	if p := r.FormValue("password"); p != "" {
+	if p := credFormValue(r, "cred_password", "password"); p != "" {
 		settings["password"] = p
 	}
-	if k := r.FormValue("private_key"); strings.TrimSpace(k) != "" {
-		settings["private_key"] = k
+	if strings.TrimSpace(privateKey) != "" {
+		settings["private_key"] = privateKey
 	}
-	if p := r.FormValue("passphrase"); p != "" {
+	if p := credFormValue(r, "cred_passphrase", "passphrase"); p != "" {
 		settings["passphrase"] = p
 	}
 	if vs := strings.TrimSpace(r.FormValue("vault_search")); vs != "" {
 		settings["vault_search"] = vs
 	}
+}
+
+// credFormValue prefers uniquely named credential fields so a sibling SSH/RDP
+// input with the same fallback name cannot steal an empty first value.
+func credFormValue(r *http.Request, preferred, fallback string) string {
+	_ = r.ParseForm()
+	if r.PostForm != nil {
+		if _, ok := r.PostForm[preferred]; ok {
+			return strings.TrimSpace(r.PostForm.Get(preferred))
+		}
+	}
+	if r.Form != nil {
+		if _, ok := r.Form[preferred]; ok {
+			return strings.TrimSpace(r.Form.Get(preferred))
+		}
+	}
+	return strings.TrimSpace(r.FormValue(fallback))
 }
 
 func applyCredentialForm(r *http.Request, settings map[string]interface{}) *string {
@@ -778,6 +870,9 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 	eff := connect.VPNItemByID(connect.EffectiveFolderVPN(folder.ID, folders), orgItems)
 	rows := make([]templates.ItemRow, 0, len(items))
 	for _, it := range items {
+		if it.Type == models.ItemTypeVPN {
+			continue
+		}
 		row := templates.ItemRow{Item: it, VPNLabel: vpnModeLabel(it.VPNMode, connect.VPNItemByID(connect.EffectiveItemVPN(it, folders), orgItems))}
 		var host struct {
 			Host string `json:"host"`
@@ -839,7 +934,7 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 			}
 		}
 		for _, it := range orgItems {
-			if it.FolderID == ch.ID {
+			if it.FolderID == ch.ID && it.Type != models.ItemTypeVPN {
 				card.ItemCount++
 			}
 		}
@@ -848,6 +943,7 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 	return templates.FolderPage{
 		Folder: folder, Nav: folderNav(folders, folder.ID), Items: rows, Children: children,
 		ChildCards: childCards, VPNItems: vpnItems, Caps: caps, EffectiveVPN: itemName(eff),
+		VPN:         vpnEditorFromItem(connect.VPNItemByID(folder.VPNItemID, orgItems)),
 		RoutePrefix: routePrefix, Private: private,
 		ShowImport:  !private && (folder.ParentID == nil || *folder.ParentID == ""),
 		ShowTitle:   !isCatalogRootFolder(folder),
@@ -856,11 +952,20 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 }
 
 func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item, caps models.Capabilities, routePrefix string) templates.ItemPage {
+	display := *item
+	if display.Type == models.ItemTypeVPN {
+		display.Name = connect.CatalogVPNName(display.Name)
+	}
 	eff := connect.VPNItemByID(connect.EffectiveItemVPN(*item, folders), orgItems)
 	page := templates.ItemPage{
-		Item: item, Caps: caps, DeepLink: fmt.Sprintf("remotely://item/%s", item.ID),
+		Item: &display, Caps: caps, DeepLink: fmt.Sprintf("remotely://item/%s", item.ID),
 		VPNItems: vpnOnly(orgItems), EffectiveVPN: itemName(eff),
 		VPNLabel: vpnModeLabel(item.VPNMode, eff), RoutePrefix: routePrefix,
+	}
+	if item.Type == models.ItemTypeVPN {
+		page.VPN = vpnEditorFromItem(item)
+	} else {
+		page.VPN = vpnEditorFromItem(connect.VPNItemByID(item.VPNItemID, orgItems))
 	}
 	var raw map[string]interface{}
 	_ = json.Unmarshal(item.Settings, &raw)
@@ -880,6 +985,9 @@ func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item
 		}
 		if c, ok := raw["config_name"].(string); ok {
 			page.ConfigName = c
+		}
+		if ep, ok := raw["endpoint"].(string); ok && page.VPN.Endpoint == "" {
+			page.VPN.Endpoint = ep
 		}
 		if u, ok := raw["url"].(string); ok {
 			page.URL = u
@@ -951,6 +1059,7 @@ func vpnOnly(items []models.Item) []models.Item {
 	var out []models.Item
 	for _, it := range items {
 		if it.Type == models.ItemTypeVPN {
+			it.Name = connect.CatalogVPNName(it.Name)
 			out = append(out, it)
 		}
 	}
@@ -961,21 +1070,25 @@ func itemName(it *models.Item) string {
 	if it == nil {
 		return ""
 	}
+	if it.Type == models.ItemTypeVPN {
+		return connect.CatalogVPNName(it.Name)
+	}
 	return it.Name
 }
 
 func vpnModeLabel(mode models.VPNMode, effective *models.Item) string {
+	name := itemName(effective)
 	switch mode {
 	case models.VPNModeNone:
 		return "None"
 	case models.VPNModeSpecific:
-		if effective != nil {
-			return "Specific · " + effective.Name
+		if name != "" {
+			return "Specific · " + name
 		}
 		return "Specific"
 	default:
-		if effective != nil {
-			return "Inherited · " + effective.Name
+		if name != "" {
+			return "Inherited · " + name
 		}
 		return "Inherited (parent folder)"
 	}
@@ -1605,7 +1718,7 @@ func mergeVPNSecrets(oldSettings, nextSettings json.RawMessage) json.RawMessage 
 	if nextM == nil {
 		nextM = map[string]interface{}{}
 	}
-	for _, k := range []string{"private_key", "peer_public_key", "preshared_key", "endpoint", "addresses", "dns", "allowed_ips", "keepalive"} {
+	for _, k := range []string{"private_key", "peer_public_key", "preshared_key", "endpoint", "addresses", "dns", "allowed_ips", "keepalive", "config_text", "config_name", "provider"} {
 		if _, ok := nextM[k]; ok {
 			continue
 		}

@@ -110,6 +110,42 @@ func TestBuildPlanVPNInherit(t *testing.T) {
 	}
 }
 
+func TestBuildPlanVPNGenericTunnelName(t *testing.T) {
+	xml := strings.ReplaceAll(`<?xml version="1.0" encoding="utf-8"?>
+<WireGuardVPNConfiguration>
+  <Addresses><string>10.0.0.2/32</string></Addresses>
+  <TunnelName>Devolutions</TunnelName>
+  <PrivateKey>privtest</PrivateKey>
+  <Peers>
+    <WireGuardVPNPeer>
+      <Endpoint>vpn.example:51820</Endpoint>
+      <AllowedIPs><string>192.168.0.0/16</string></AllowedIPs>
+      <PublicKey>pubkeytest</PublicKey>
+    </WireGuardVPNPeer>
+  </Peers>
+</WireGuardVPNConfiguration>`, "\t", "")
+	plan := BuildPlan("org-1", &Export{Connections: []Connection{
+		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1", Name: "Kunde", Group: "Kunde", ConnectionType: rdmGroup,
+			VPN: &VPN{Mode: 3, Application: 5, AddOn: &AddOn{CompressedProperties: deflateB64(xml)}}},
+	}})
+	var vpn models.Item
+	for _, it := range plan.Items {
+		if it.Type == models.ItemTypeVPN {
+			vpn = it
+		}
+	}
+	if vpn.Name != "VPN" {
+		t.Fatalf("catalog name %q want VPN", vpn.Name)
+	}
+	var vs models.VPNSettings
+	if err := json.Unmarshal(vpn.Settings, &vs); err != nil {
+		t.Fatal(err)
+	}
+	if vs.ConfigName != "Devolutions" {
+		t.Fatalf("keep tunnel config name, got %q", vs.ConfigName)
+	}
+}
+
 func TestApplyRoundTrip(t *testing.T) {
 	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "imp.db"))
 	if err != nil {

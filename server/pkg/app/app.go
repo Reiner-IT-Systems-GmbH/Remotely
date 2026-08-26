@@ -90,6 +90,7 @@ func (a *App) Router() http.Handler {
 		hub := a.Config.Terminal
 		h.SetSessions(remotelyhttp.SessionAPI{
 			List:  hub.List,
+			Get:   hub.GetInfo,
 			Close: hub.Close,
 			WS:    hub.ServeWS,
 		})

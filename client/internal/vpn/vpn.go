@@ -11,6 +11,7 @@ import (
 type Config struct {
 	Provider      string // wireguard | openvpn
 	ConfigPath    string
+	ConfigText    string // full WireGuard / OpenVPN paste from the catalog
 	Name          string
 	PrivateKey    string
 	PeerPublicKey string

@@ -1,6 +1,9 @@
 package vault
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+)
 
 func TestDecryptType2RoundTrip(t *testing.T) {
 	key := make([]byte, 64)
@@ -23,6 +26,43 @@ func TestDecryptType2RoundTrip(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected decrypt error for invalid data")
 	}
+}
+
+func TestBitwardenMasterKeyPBKDF2(t *testing.T) {
+	pre := &preloginResponse{
+		Kdf: 0, KdfIterations: 10000,
+		Salt: encodeSalt("test_key"),
+	}
+	mk, err := DeriveMasterKey("67t9b5g67$%Dh89n", pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{
+		31, 79, 104, 226, 150, 71, 177, 90, 194, 80, 172, 209, 17, 129, 132, 81,
+		138, 167, 69, 167, 254, 149, 2, 27, 39, 197, 64, 42, 22, 195, 86, 75,
+	}
+	if string(mk) != string(want) {
+		t.Fatalf("master key mismatch: %v", mk)
+	}
+}
+
+func TestBitwardenPasswordHashPBKDF2(t *testing.T) {
+	for _, email := range []string{"test@bitwarden.com", "TEST@bitwarden.com", " test@bitwarden.com"} {
+		pre := &preloginResponse{Kdf: 0, KdfIterations: 100000}
+		pre.applyEmailSalt(email)
+		got, err := HashPassword("asdfasdf", pre)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = "wmyadRMyBZOH7P/a/ucTCbSghKgdzDpPqUnu/DAVtSw="
+		if got != want {
+			t.Fatalf("email %q: got %s", email, got)
+		}
+	}
+}
+
+func encodeSalt(s string) string {
+	return base64.StdEncoding.EncodeToString([]byte(s))
 }
 
 func TestPBKDF2Deterministic(t *testing.T) {

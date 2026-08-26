@@ -137,6 +137,7 @@ type CredentialSettings struct {
 type VPNSettings struct {
 	Provider      string   `json:"provider"` // wireguard | openvpn | sonicwall
 	ConfigName    string   `json:"config_name"`
+	ConfigText    string   `json:"config_text,omitempty"` // full WireGuard / OpenVPN paste
 	Endpoint      string   `json:"endpoint,omitempty"`
 	Addresses     []string `json:"addresses,omitempty"`
 	DNS           []string `json:"dns,omitempty"`

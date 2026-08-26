@@ -17,6 +17,7 @@ type Info struct {
 	ItemID string `json:"item_id"`
 	Kind   string `json:"kind"`
 	Host   string `json:"host"`
+	URL    string `json:"url,omitempty"`
 }
 
 type Credentials struct {
@@ -126,6 +127,24 @@ func (h *Hub) OpenSSH(cred Credentials) (Info, error) {
 	return s.Info, nil
 }
 
+func (h *Hub) OpenWeb(title, itemID, rawURL string) (Info, error) {
+	u, err := ParseWebURL(rawURL)
+	if err != nil {
+		return Info{}, err
+	}
+	id := uuid.NewString()
+	if title == "" {
+		title = u.Host
+	}
+	s := &Session{
+		Info: Info{ID: id, Title: title, ItemID: itemID, Kind: "web", Host: u.Host, URL: u.String()},
+	}
+	h.mu.Lock()
+	h.sessions[id] = s
+	h.mu.Unlock()
+	return s.Info, nil
+}
+
 func sshAuthMethods(cred Credentials) ([]ssh.AuthMethod, error) {
 	var methods []ssh.AuthMethod
 	if k := strings.TrimSpace(cred.PrivateKey); k != "" {
@@ -164,6 +183,14 @@ func (h *Hub) Get(id string) *Session {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.sessions[id]
+}
+
+func (h *Hub) GetInfo(id string) (Info, bool) {
+	s := h.Get(id)
+	if s == nil {
+		return Info{}, false
+	}
+	return s.Info, true
 }
 
 func (h *Hub) List() []Info {

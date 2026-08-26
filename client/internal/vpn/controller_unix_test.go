@@ -101,6 +101,26 @@ func TestWriteEphemeralConf(t *testing.T) {
 	}
 }
 
+func TestMaterializeFromConfigText(t *testing.T) {
+	tunnelsDirOverride = t.TempDir()
+	t.Cleanup(func() { tunnelsDirOverride = "" })
+	cfg := &Config{
+		Provider:   "wireguard",
+		ConfigPath: "site",
+		ConfigText: "[Interface]\nPrivateKey = pasted\n\n[Peer]\nPublicKey = peer\n",
+	}
+	if err := materializeWireGuard(cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(cfg.confFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "PrivateKey = pasted") {
+		t.Fatalf("%s", b)
+	}
+}
+
 func TestMaterializeRequiresConfOrKeys(t *testing.T) {
 	err := materializeWireGuard(&Config{ConfigPath: "definitely-missing-tunnel-xyz"})
 	if err == nil || !strings.Contains(err.Error(), "no WireGuard config") {

@@ -26,7 +26,7 @@ func TestCatalogTreeIncludesItems(t *testing.T) {
 		t.Fatalf("unwrapped roots %+v", tree)
 	}
 	kids := tree[0].Children
-	if len(kids) != 2 {
+	if len(kids) != 1 {
 		t.Fatalf("items %d %+v", len(kids), kids)
 	}
 	var dcFound bool
@@ -40,6 +40,16 @@ func TestCatalogTreeIncludesItems(t *testing.T) {
 	}
 	if !dcFound {
 		t.Fatal("missing dc")
+	}
+}
+
+func TestCatalogTreeOmitsVPNItems(t *testing.T) {
+	root := "root"
+	folders := []models.Folder{{ID: root, Name: "Connections"}}
+	items := []models.Item{{ID: "vpn", FolderID: root, Name: "Devolutions", Type: models.ItemTypeVPN}}
+	tree := catalogTree(folders, items, root, "vpn", "/folders", "/items")
+	if len(tree) != 0 {
+		t.Fatalf("VPN entries belong on the folder, not the tree: %+v", tree)
 	}
 }
 

@@ -25,7 +25,7 @@ If you find something that looks generated and wrong, it probably is — open an
 - **Central catalog** — folders, connections, and folder-level VPN inheritance (a site tunnel applies to every child session unless you override it)
 - **Desktop app** — Wails client with an encrypted offline cache; connect even when the server is unreachable
 - **Vault** — Bitwarden-protocol secrets via Vaultwarden. The connection server stores an encrypted snapshot; unlock happens only in desktop RAM
-- **Launchers** — VPN (WireGuard / OpenVPN), RDP, SSH, and web sessions through the OS tools you already have
+- **Launchers** — VPN (WireGuard / OpenVPN), RDP, embedded SSH, and an in-app browser for Web entries
 - **Teams** — users, roles, and an audit log on the server
 - **Import** — bring an existing connection export into the catalog
 
@@ -71,6 +71,10 @@ Optional profiles: `vaultwarden` for a local Vaultwarden instance.
 ## Desktop client
 
 Prerequisite: [Wails CLI](https://wails.io/docs/gettingstarted/installation) (for example `brew install wails` or `go install github.com/wailsapp/wails/v2/cmd/wails@latest`).
+
+RDP on macOS and Linux uses [FreeRDP 3](https://www.freerdp.com/). On macOS: `brew install freerdp` — the desktop launches `sdl-freerdp` (native, no XQuartz). Override the binary with `REMOTELY_RDP_CLIENT` if needed.
+
+Web entries open in the desktop session dock (same tab strip as SSH). Sites that refuse to be framed still have **External** to open the system browser.
 
 Keep the server running (`cd server && go run ./cmd/remotely-server`), then:
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rhw/remotely/server/pkg/connect"
 	"github.com/rhw/remotely/server/pkg/models"
 	"github.com/rhw/remotely/server/pkg/vault"
 )
@@ -68,7 +69,7 @@ func Shell(data ShellData) Component {
 	}
 	connectNote := ""
 	if !data.Capabilities.Connect {
-		connectNote = `<p class="text-xs text-zinc-500 mt-2">VPN, RDP and SSH start on your computer via the Remotely desktop app. Opening the server in a browser cannot bring up a tunnel.</p>`
+		connectNote = `<p class="text-xs text-zinc-500 mt-2">VPN, RDP, SSH and Web start on your computer via the Remotely desktop app. Opening the server in a browser cannot bring up a tunnel.</p>`
 	}
 	treeJSON := data.TreeJSON
 	if treeJSON == "" {
@@ -81,6 +82,7 @@ func Shell(data ShellData) Component {
 		"VaultUnlocked":    data.Capabilities.VaultUnlocked,
 		"SessionUnlocked":  data.Capabilities.SessionUnlocked,
 		"Desktop":          data.Capabilities.Desktop,
+		"Connect":          data.Capabilities.Connect,
 		"ActiveVPN":        data.Capabilities.ActiveVPN,
 		"Datasources":      data.Datasources,
 		"ActiveDatasource": data.ActiveDatasource,
@@ -186,6 +188,15 @@ type FolderChildCard struct {
 	ItemCount      int
 }
 
+type VPNEditor struct {
+	Provider      string
+	ConfigName    string
+	ConfigText    string
+	Endpoint      string
+	Addresses     string
+	HasPrivateKey bool
+}
+
 type FolderPage struct {
 	Folder       *models.Folder
 	Nav          []FolderNav
@@ -195,6 +206,7 @@ type FolderPage struct {
 	VPNItems     []models.Item
 	Caps         models.Capabilities
 	EffectiveVPN string
+	VPN          VPNEditor
 	RoutePrefix  string
 	Private      bool
 	ShowImport   bool
@@ -214,6 +226,7 @@ type ItemPage struct {
 	VPNItems       []models.Item
 	EffectiveVPN   string
 	VPNLabel       string
+	VPN            VPNEditor
 	Host           string
 	Port           int
 	Username       string
@@ -304,6 +317,13 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
 	},
 	"eqType": func(t models.ItemType, want string) bool { return string(t) == want },
 	"eqMode": func(m models.VPNMode, want string) bool { return string(m) == want },
+	"vpnBadge": func(name string) string {
+		n := connect.CatalogVPNName(name)
+		if n == "" || strings.EqualFold(n, "vpn") {
+			return "VPN"
+		}
+		return "VPN " + n
+	},
 	"typeIcon": func(t models.ItemType) string {
 		switch t {
 		case models.ItemTypeRDP:
@@ -343,7 +363,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password', busy: false, busyLabel: 'Working…', busyHint: '' }" @remotely-busy.window="busy = !!$event.detail.on; if ($event.detail.label) busyLabel = $event.detail.label; busyHint = $event.detail.hint || ''" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" data-connect="{{if .Connect}}1{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password', busy: false, busyLabel: 'Working…', busyHint: '' }" @remotely-busy.window="busy = !!$event.detail.on; if ($event.detail.label) busyLabel = $event.detail.label; busyHint = $event.detail.hint || ''" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
 {{.OfflineBanner}}
 <script>
 function remotelyBusy(on, label, hint) {
@@ -395,8 +415,8 @@ function remotelyBusy(on, label, hint) {
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="w-3.5 h-3.5 transition-transform" :class="isOpen(row.id) ? 'rotate-90' : ''"><path d="m9 18 6-6-6-6"/></svg>
             </button>
             <span class="shrink-0 w-5 h-5" x-show="row.kind !== 'folder'"></span>
-            <a :href="row.href" class="flex items-center gap-2 min-w-0 flex-1 py-1 pr-2 truncate"
-              @click="onRowClick($event, row)">
+            <a :href="row.href" class="flex items-center gap-2 min-w-0 flex-1 py-1 pr-2 truncate select-none"
+              @click="onRowClick($event, row)" @dblclick="onRowClick($event, row)">
               <span class="shrink-0 opacity-80" x-html="iconSvg(row.icon)"></span>
               <span class="truncate" x-text="row.name"></span>
             </a>
@@ -432,7 +452,7 @@ function remotelyBusy(on, label, hint) {
         </template>
         {{if .ActiveVPN}}
         <form method="POST" action="/vpn/disconnect" class="flex items-center gap-2">
-          <span class="text-xs text-amber-300">VPN {{.ActiveVPN}}</span>
+          <span class="text-xs text-amber-300">{{vpnBadge .ActiveVPN}}</span>
           <button class="text-xs px-2 py-1 bg-zinc-800 hover:bg-zinc-700 rounded-md border border-zinc-600">Disconnect VPN</button>
         </form>
         {{end}}
@@ -460,7 +480,7 @@ function remotelyBusy(on, label, hint) {
     <div class="p-4 space-y-4">
       <template x-if="!createKind">
         <div class="space-y-3">
-          <p class="text-xs text-zinc-500">VPN is set on the folder or the entry, not as its own type.</p>
+          <p class="text-xs text-zinc-500">VPN is set on the folder or the entry. Choose WireGuard and paste the full config.</p>
           <div class="grid grid-cols-2 gap-2">
             <button type="button" @click="createKind='folder'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">Folder</button>
             <button type="button" @click="createKind='rdp'" class="text-left px-3 py-2.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-emerald-700/60 text-sm">RDP</button>
@@ -475,7 +495,7 @@ function remotelyBusy(on, label, hint) {
         <form method="POST" action="{{.CreatePrefix}}/folders" class="space-y-3">
           <input type="hidden" name="org_id" value="{{.CatalogOrgID}}"/>
           <input type="hidden" name="parent_id" value="{{.CreateParentID}}"/>
-          <p class="text-xs text-zinc-500">New folder. Folder VPN can be set afterwards on the folder page.</p>
+          <p class="text-xs text-zinc-500">New folder. Paste a WireGuard config afterwards on the folder page (VPN: this folder).</p>
           <input name="name" placeholder="Folder name" required autofocus class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <div class="flex gap-2">
             <button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Create folder</button>
@@ -489,7 +509,7 @@ function remotelyBusy(on, label, hint) {
           <input type="hidden" name="folder_id" value="{{.CreateParentID}}"/>
           <input type="hidden" name="type" :value="createKind"/>
           <input type="hidden" name="vpn_mode" :value="createKind === 'credential' || createKind === 'sync' ? 'none' : 'inherit'"/>
-          <p class="text-xs text-zinc-500" x-show="createKind !== 'credential' && createKind !== 'sync'">VPN inherits from the folder unless you change it on the entry later.</p>
+          <p class="text-xs text-zinc-500" x-show="createKind !== 'credential' && createKind !== 'sync'">VPN inherits from the folder. Override with a pasted config on the entry later.</p>
           <p class="text-xs text-zinc-500" x-show="createKind === 'credential'">Reusable username, password, or SSH key. Sessions can search this name (e.g. #ARCNET_SSH).</p>
           <input name="name" placeholder="Name" required autofocus class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="host" placeholder="Host" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
@@ -672,19 +692,61 @@ function catalogSelectStore() {
         self.deleteError = String(err);
       });
     },
-    click: function(ev, row, orderedKeys) {
+    openOnDoubleClick: function() {
+      try {
+        var v = localStorage.getItem('remotely.openOnClick');
+        if (v === 'single') return false;
+        return v !== 'single';
+      } catch (e) { return true; }
+    },
+    handleEntryPointer: function(ev, row, orderedKeys) {
       var key = this.rowKey(row);
       if (ev.shiftKey && this.lastKey && orderedKeys && orderedKeys.length) {
         ev.preventDefault();
         this.selectRange(orderedKeys, this.lastKey, key);
-        return true;
+        return 'select';
       }
       if (ev.metaKey || ev.ctrlKey) {
         ev.preventDefault();
         this.toggleKey(key);
-        return true;
+        return 'select';
       }
-      return false;
+      if (ev.type === 'click' && ev.detail > 1) {
+        ev.preventDefault();
+        return 'ignore';
+      }
+      if (this.openOnDoubleClick()) {
+        if (ev.type === 'dblclick') return 'activate';
+        ev.preventDefault();
+        this.selectOnly(key);
+        return 'select';
+      }
+      if (ev.type === 'dblclick') {
+        ev.preventDefault();
+        return 'ignore';
+      }
+      return 'activate';
+    },
+    onEntryEvent: function(ev, row, orderedKeys) {
+      if (this.handleEntryPointer(ev, row, orderedKeys) === 'activate') this.activateEntry(ev, row);
+    },
+    activateEntry: function(ev, row) {
+      if (!row) return;
+      ev.preventDefault();
+      var kind = String(row.kind || '').toLowerCase();
+      var canConnect = document.body.getAttribute('data-connect') === '1';
+      if (canConnect && (kind === 'ssh' || kind === 'web') && row.id) {
+        if (kind === 'web') remotelyBusy(true, 'Opening…', 'Loading the page in the session dock');
+        else remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session');
+        if (window.htmx) window.htmx.ajax('POST', '/items/' + row.id + '/connect', {swap: 'none'});
+        return;
+      }
+      if (row.href) location.href = row.href;
+    },
+    click: function(ev, row, orderedKeys) {
+      var action = this.handleEntryPointer(ev, row, orderedKeys);
+      if (action === 'activate') this.activateEntry(ev, row);
+      return action !== 'activate';
     },
     openMenu: function(ev, row) {
       var key = this.rowKey(row);
@@ -722,6 +784,22 @@ function catalogSelectStore() {
       if (this.typingTarget(ev.target) || this.count() === 0 || this.pendingDelete) return;
       ev.preventDefault();
       this.deleteSelected();
+    }
+  };
+}
+function clickPref() {
+  function read() {
+    try {
+      var v = localStorage.getItem('remotely.openOnClick');
+      if (v === 'single' || v === 'double') return v;
+    } catch (e) {}
+    return 'double';
+  }
+  return {
+    openOn: read(),
+    setOpenOn: function(v) {
+      this.openOn = v === 'single' ? 'single' : 'double';
+      try { localStorage.setItem('remotely.openOnClick', this.openOn); } catch (e) {}
     }
   };
 }
@@ -846,13 +924,7 @@ function catalogSidebar(tree) {
     },
     onRowClick: function(ev, row) {
       var keys = this.flat.map(function(r) { return Alpine.store('catalog').rowKey(r); });
-      if (Alpine.store('catalog').click(ev, row, keys)) return;
-      if (row.kind !== 'ssh') return;
-      ev.preventDefault();
-      remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session');
-      if (window.htmx) {
-        window.htmx.ajax('POST', '/items/' + row.id + '/connect', {swap: 'none'});
-      }
+      Alpine.store('catalog').onEntryEvent(ev, row, keys);
     }
   };
 }
@@ -860,6 +932,7 @@ function catalogSidebar(tree) {
 <script>
 (function(){
   function hideBusy(){ if (window.remotelyBusy) remotelyBusy(false); }
+  document.body.addEventListener('sessionOpen', hideBusy);
   document.body.addEventListener('sshSession', hideBusy);
   document.body.addEventListener('sessionError', hideBusy);
   document.body.addEventListener('htmx:afterRequest', function(ev){
@@ -920,22 +993,62 @@ function catalogSidebar(tree) {
     if (!ids.length) { showDock(false); return; }
     if (active === id) activate(ids[0]);
   }
-  function openSession(info){
-    if (!info || !info.id) return;
-    showError('');
-    if (tabs[info.id]) { showDock(true); activate(info.id); return; }
-    if (typeof Terminal === 'undefined') { showError('xterm failed to load'); return; }
-    showDock(true);
+  function addTab(info){
     var tab = document.createElement('button');
     tab.type = 'button';
-    tab.className = 'flex items-center gap-2 px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700';
+    tab.className = 'flex items-center gap-2 px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 shrink-0';
     tab.innerHTML = '<span></span><span class="text-zinc-500 hover:text-red-400" data-close="1">×</span>';
-    tab.firstChild.textContent = info.title || 'SSH';
+    tab.firstChild.textContent = info.title || (info.kind === 'web' ? 'Web' : 'SSH');
     tab.addEventListener('click', function(ev){
       if (ev.target && ev.target.getAttribute('data-close')) { ev.stopPropagation(); closeTab(info.id); return; }
       activate(info.id);
     });
     $('session-tabs').appendChild(tab);
+    return tab;
+  }
+  function openWebSession(info){
+    showDock(true);
+    var tab = addTab(info);
+    var pane = document.createElement('div');
+    pane.className = 'absolute inset-0 flex flex-col bg-zinc-950';
+    var bar = document.createElement('div');
+    bar.className = 'flex items-center gap-2 px-2 py-1.5 bg-zinc-900 border-b border-zinc-800 shrink-0';
+    var urlBox = document.createElement('input');
+    urlBox.type = 'text';
+    urlBox.readOnly = true;
+    urlBox.value = info.url || '';
+    urlBox.className = 'flex-1 min-w-0 px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-300';
+    var reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'text-xs px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700';
+    reload.textContent = 'Reload';
+    var ext = document.createElement('a');
+    ext.href = info.url || '#';
+    ext.target = '_blank';
+    ext.rel = 'noopener';
+    ext.className = 'text-xs px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700';
+    ext.textContent = 'External';
+    ext.title = 'Open in system browser';
+    bar.appendChild(urlBox);
+    bar.appendChild(reload);
+    bar.appendChild(ext);
+    var frame = document.createElement('iframe');
+    frame.className = 'flex-1 w-full min-h-0 border-0 bg-white';
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-same-origin');
+    frame.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
+    frame.referrerPolicy = 'no-referrer-when-downgrade';
+    frame.src = info.url || 'about:blank';
+    pane.appendChild(bar);
+    pane.appendChild(frame);
+    $('session-terms').appendChild(pane);
+    reload.addEventListener('click', function(){ try { frame.src = frame.src; } catch (e) { frame.src = info.url; } });
+    tabs[info.id] = {kind:'web', pane:pane, tab:tab, iframe:frame};
+    activate(info.id);
+  }
+  function openSSHSession(info){
+    if (typeof Terminal === 'undefined') { showError('xterm failed to load'); return; }
+    showDock(true);
+    var tab = addTab(info);
     var pane = document.createElement('div');
     pane.className = 'absolute inset-0 p-1';
     $('session-terms').appendChild(pane);
@@ -955,21 +1068,30 @@ function catalogSidebar(tree) {
     ws.onerror = function(){ showError('SSH socket error'); };
     ws.onclose = function(){ term.write('\r\n\x1b[90m[disconnected]\x1b[0m'); };
     term.onData(function(data){ if (ws.readyState === 1) ws.send(data); });
-    tabs[info.id] = {term:term, ws:ws, pane:pane, tab:tab, fit:fitAddon};
+    tabs[info.id] = {kind:'ssh', term:term, ws:ws, pane:pane, tab:tab, fit:fitAddon};
     activate(info.id);
     setTimeout(function(){ fit(tabs[info.id]); term.focus(); }, 50);
   }
-  document.body.addEventListener('sshSession', function(ev){
+  function openSession(info){
+    if (!info || !info.id) return;
+    showError('');
+    if (tabs[info.id]) { showDock(true); activate(info.id); return; }
+    if (info.kind === 'web') { openWebSession(info); return; }
+    openSSHSession(info);
+  }
+  function onSessionEvent(ev){
     var d = ev.detail;
     if (d && d.id) openSession(d);
-  });
+  }
+  document.body.addEventListener('sessionOpen', onSessionEvent);
+  document.body.addEventListener('sshSession', onSessionEvent);
   document.body.addEventListener('sessionError', function(ev){
     showDock(true); showError(typeof ev.detail === 'string' ? ev.detail : (ev.detail && ev.detail.value) || 'connect failed');
   });
   window.addEventListener('resize', function(){ if (tabs[active]) fit(tabs[active]); });
   var params = new URLSearchParams(location.search);
   if (params.get('session')) {
-    openSession({id: params.get('session'), title: params.get('title') || 'SSH'});
+    openSession({id: params.get('session'), title: params.get('title') || 'Session', kind: params.get('kind') || 'ssh', url: params.get('url') || ''});
   }
 })();
 </script>
@@ -1177,6 +1299,31 @@ function catalogSidebar(tree) {
     </form>
   </section>
 
+  <section class="space-y-4" id="interface">
+    <div>
+      <p class="text-[11px] uppercase tracking-wider text-zinc-500">Settings</p>
+      <h2 class="text-lg font-semibold mt-1">Catalog</h2>
+      <p class="text-sm text-zinc-500 mt-1">How folders and connections open from the sidebar and folder view.</p>
+    </div>
+    <div class="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-3" x-data="clickPref()">
+      <p class="text-sm text-zinc-300">Open entries with</p>
+      <div class="flex flex-wrap gap-2">
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-950 cursor-pointer"
+          :class="openOn === 'single' ? 'border-emerald-600 bg-emerald-950/30' : ''">
+          <input type="radio" class="accent-emerald-500" name="open_on_click" value="single" :checked="openOn === 'single'" @change="setOpenOn('single')"/>
+          <span class="text-sm">Single click</span>
+        </label>
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-950 cursor-pointer"
+          :class="openOn === 'double' ? 'border-emerald-600 bg-emerald-950/30' : ''">
+          <input type="radio" class="accent-emerald-500" name="open_on_click" value="double" :checked="openOn === 'double'" @change="setOpenOn('double')"/>
+          <span class="text-sm">Double click</span>
+        </label>
+      </div>
+      <p class="text-xs text-zinc-500" x-show="openOn === 'double'">First click selects. Double-click opens the folder or connection (SSH and Web open in the desktop session dock).</p>
+      <p class="text-xs text-zinc-500" x-show="openOn === 'single'">A single click opens immediately. Shift/Ctrl-click still selects.</p>
+    </div>
+  </section>
+
   <section class="space-y-4" id="datasource">
     <div>
       <p class="text-[11px] uppercase tracking-wider text-zinc-500">Settings</p>
@@ -1222,13 +1369,30 @@ function catalogSidebar(tree) {
 <a href="/settings#tools" class="inline-block px-4 py-2 text-sm text-zinc-400 hover:text-zinc-200">Back to Settings</a>
 </div>{{end}}
 
-{{define "folder"}}<div class="space-y-6" x-data="{ folderEdit: {{if .Edit}}true{{else}}false{{end}}, vpnMode: '{{if .Folder.VPNMode}}{{.Folder.VPNMode}}{{else}}inherit{{end}}' }">
+{{define "vpn_fields"}}
+<select name="provider" x-model="vpnProvider" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
+  :disabled="typ !== 'vpn' && vpnMode !== 'specific'">
+  <option value="wireguard" {{if ne .Provider "openvpn"}}selected{{end}}>WireGuard</option>
+  <option value="openvpn" {{if eq .Provider "openvpn"}}selected{{end}}>OpenVPN</option>
+</select>
+<input name="config_name" value="{{.ConfigName}}" placeholder="Interface name (optional)"
+  class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
+  :disabled="typ !== 'vpn' && vpnMode !== 'specific'"/>
+<p class="text-xs text-zinc-500" x-show="vpnProvider !== 'openvpn'">Paste the complete WireGuard config — <span class="font-mono">[Interface]</span> and <span class="font-mono">[Peer]</span>.</p>
+<p class="text-xs text-zinc-500" x-show="vpnProvider === 'openvpn'">Paste an OpenVPN profile or a config path on this computer.</p>
+<textarea name="vpn_config" rows="16" spellcheck="false"
+  class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs leading-relaxed"
+  placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.0.0.2/32&#10;&#10;[Peer]&#10;PublicKey = …&#10;AllowedIPs = 192.168.0.0/16&#10;Endpoint = vpn.example:51820"
+  :disabled="typ !== 'vpn' && vpnMode !== 'specific'">{{.ConfigText}}</textarea>
+{{end}}
+
+{{define "folder"}}<div class="space-y-6" x-data="{ folderEdit: {{if .Edit}}true{{else}}false{{end}}, vpnMode: '{{if .Folder.VPNMode}}{{.Folder.VPNMode}}{{else}}inherit{{end}}', vpnProvider: '{{if .VPN.Provider}}{{.VPN.Provider}}{{else}}wireguard{{end}}', typ: '' }">
   <div>
     {{if .ShowTitle}}<h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Folder.Name}}</h2>{{end}}
     <div class="{{if .ShowTitle}}mt-2 {{end}}flex flex-wrap items-center gap-2 text-xs text-zinc-400">
       <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.FolderCount}} folders</span>
       <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">{{.ItemCount}} entries</span>
-      {{if .EffectiveVPN}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-900/60 text-emerald-300">VPN {{.EffectiveVPN}}</span>{{else}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">VPN inherit</span>{{end}}
+      {{if .EffectiveVPN}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-950/50 border border-emerald-900/60 text-emerald-300">{{vpnBadge .EffectiveVPN}}</span>{{else}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-800">VPN inherit</span>{{end}}
       {{if .Caps.VaultUnlock}}{{if .Private}}<a href="/vault/logins" class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-emerald-300">Synced logins</a>{{else}}<a href="/vault/shared" class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-emerald-300">Synced logins</a>{{end}}{{end}}
     </div>
   </div>
@@ -1246,8 +1410,9 @@ function catalogSidebar(tree) {
       <button type="button" class="absolute top-3 right-3 w-4 h-4 flex items-center justify-center rounded border text-[10px] leading-none z-10"
         :class="$store.catalog.has('folder', '{{.ID}}') ? 'border-emerald-500 bg-emerald-600 text-white opacity-100' : 'border-zinc-600 text-transparent opacity-0 group-hover:opacity-100'"
         @click.stop="$store.catalog.toggleKey('folder:{{.ID}}')" title="Select">✓</button>
-      <a href="{{$.RoutePrefix}}/folders/{{.ID}}" class="block"
-        @click="$store.catalog.click($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
+      <a href="{{$.RoutePrefix}}/folders/{{.ID}}" class="block select-none"
+        @click="$store.catalog.onEntryEvent($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))"
+        @dblclick="$store.catalog.onEntryEvent($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
         <div class="flex items-start gap-3">
           <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg .IconRef}}</span>
           <div class="min-w-0 flex-1 pr-5">
@@ -1260,14 +1425,15 @@ function catalogSidebar(tree) {
     {{end}}
     {{range .Items}}
     <div class="relative group rounded-xl border bg-zinc-900/50 hover:bg-zinc-900 p-4 transition-colors"
-      data-sel="item:{{.Item.ID}}" data-kind="item" data-id="{{.Item.ID}}" data-href="{{$.RoutePrefix}}/items/{{.Item.ID}}" data-name="{{.Item.Name}}"
+      data-sel="item:{{.Item.ID}}" data-kind="{{.Item.Type}}" data-id="{{.Item.ID}}" data-href="{{$.RoutePrefix}}/items/{{.Item.ID}}" data-name="{{.Item.Name}}"
       :class="$store.catalog.has('item', '{{.Item.ID}}') ? 'border-emerald-600/70 ring-1 ring-emerald-500/30' : 'border-zinc-800/80 hover:border-emerald-700/50'"
       @contextmenu.prevent="$store.catalog.openMenu($event, $store.catalog.fromEl($el))">
       <button type="button" class="absolute top-3 right-3 w-4 h-4 flex items-center justify-center rounded border text-[10px] leading-none z-10"
         :class="$store.catalog.has('item', '{{.Item.ID}}') ? 'border-emerald-500 bg-emerald-600 text-white opacity-100' : 'border-zinc-600 text-transparent opacity-0 group-hover:opacity-100'"
         @click.stop="$store.catalog.toggleKey('item:{{.Item.ID}}')" title="Select">✓</button>
-      <a href="{{$.RoutePrefix}}/items/{{.Item.ID}}" class="block"
-        @click="$store.catalog.click($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
+      <a href="{{$.RoutePrefix}}/items/{{.Item.ID}}" class="block select-none"
+        @click="$store.catalog.onEntryEvent($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))"
+        @dblclick="$store.catalog.onEntryEvent($event, $store.catalog.fromEl($el.closest('[data-sel]')), $store.catalog.gridKeys($el))">
         <div class="flex items-start gap-3">
           <span class="mt-0.5 text-zinc-400 group-hover:text-emerald-400">{{iconLg (typeIcon .Item.Type)}}</span>
           <div class="min-w-0 flex-1 pr-5">
@@ -1309,10 +1475,9 @@ function catalogSidebar(tree) {
           <option value="none" {{if eqMode .Folder.VPNMode "none"}}selected{{end}}>VPN: none</option>
           <option value="specific" {{if eqMode .Folder.VPNMode "specific"}}selected{{end}}>VPN: this folder…</option>
         </select>
-        <select name="vpn_item_id" x-show="vpnMode === 'specific'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-          <option value="">Select VPN</option>
-          {{range .VPNItems}}<option value="{{.ID}}" {{if eq .ID (deref $.Folder.VPNItemID)}}selected{{end}}>{{.Name}}</option>{{end}}
-        </select>
+        <div class="sm:col-span-2 space-y-2" x-show="vpnMode === 'specific'">
+          {{template "vpn_fields" .VPN}}
+        </div>
         <button class="sm:col-span-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Save changes</button>
       </form>
     </div>
@@ -1320,7 +1485,7 @@ function catalogSidebar(tree) {
   {{end}}
 </div>{{end}}
 
-{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false, credMode: '{{if .CredMode}}{{.CredMode}}{{else}}search{{end}}', credKind: '{{if .CredKind}}{{.CredKind}}{{else}}password{{end}}' }">
+{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', vpnProvider: '{{if .VPN.Provider}}{{.VPN.Provider}}{{else}}wireguard{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false, credMode: '{{if .CredMode}}{{.CredMode}}{{else}}search{{end}}', credKind: '{{if .CredKind}}{{.CredKind}}{{else}}password{{end}}' }">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
       <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if eqType .Item.Type "sync"}}Bitwarden Sync{{else if eqType .Item.Type "credential"}}Credential{{else}}{{.Item.Type}}{{end}}</p>
@@ -1334,7 +1499,7 @@ function catalogSidebar(tree) {
       {{if eqType .Item.Type "sync"}}
       <button type="button" @click="runSync = !runSync" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Run sync</button>
       {{else if and .Caps.Connect (ne (printf "%s" .Item.Type) "credential")}}
-      <form method="POST" action="/items/{{.Item.ID}}/connect" @submit="remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session')"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
+      <form method="POST" action="/items/{{.Item.ID}}/connect" hx-post="/items/{{.Item.ID}}/connect" hx-swap="none" @submit="remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session')"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
       {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
       {{else if not .Caps.Connect}}<a href="{{.DeepLink}}" class="inline-block px-4 py-2 bg-zinc-800 rounded-lg border border-zinc-600 text-sm">Open in Desktop App</a>{{end}}
       <button type="button" @click="edit = !edit" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700" x-text="edit ? 'Close edit' : 'Edit'"></button>
@@ -1348,7 +1513,7 @@ function catalogSidebar(tree) {
 
 {{if .Error}}<p class="text-red-400 text-sm bg-red-950/40 border border-red-900 rounded-lg px-3 py-2 whitespace-pre-wrap">{{.Error}}</p>{{end}}
 {{if .Notice}}<p class="text-emerald-400 text-sm bg-emerald-950/30 border border-emerald-900/40 rounded-lg px-3 py-2">{{.Notice}}</p>{{end}}
-{{if .Caps.ActiveVPN}}<p class="text-sm text-amber-300">VPN tunnel up: {{.Caps.ActiveVPN}} - stays up until Disconnect.</p>{{end}}
+{{if .Caps.ActiveVPN}}<p class="text-sm text-amber-300">VPN tunnel up: {{vpnBadge .Caps.ActiveVPN}} - stays up until Disconnect.</p>{{end}}
 
   {{if eqType .Item.Type "sync"}}
   <div x-show="runSync" x-cloak class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-3">
@@ -1392,8 +1557,13 @@ function catalogSidebar(tree) {
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">URL</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .URL}}{{.URL}}{{else}}—{{end}}</dd></div>
       {{end}}
       {{if eqType .Item.Type "vpn"}}
-      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Provider</dt><dd class="text-zinc-200">{{if .Provider}}{{.Provider}}{{else}}—{{end}}</dd></div>
-      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Config</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .ConfigName}}{{.ConfigName}}{{else}}—{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Provider</dt><dd class="text-zinc-200">{{if .VPN.Provider}}{{.VPN.Provider}}{{else}}{{.Provider}}{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Endpoint</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .VPN.Endpoint}}{{.VPN.Endpoint}}{{else}}—{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Address</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .VPN.Addresses}}{{.VPN.Addresses}}{{else}}—{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Private key</dt><dd class="text-zinc-200">{{if .VPN.HasPrivateKey}}saved{{else}}—{{end}}</dd></div>
+      {{end}}
+      {{if and (eqMode .Item.VPNMode "specific") (ne (printf "%s" .Item.Type) "vpn") (ne (printf "%s" .Item.Type) "sync") (ne (printf "%s" .Item.Type) "credential")}}
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">VPN endpoint</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .VPN.Endpoint}}{{.VPN.Endpoint}}{{else}}—{{end}}</dd></div>
       {{end}}
       {{if eqType .Item.Type "sync"}}
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Vaultwarden</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .VaultURL}}{{.VaultURL}}{{else}}—{{end}}</dd></div>
@@ -1450,11 +1620,6 @@ function catalogSidebar(tree) {
         <div id="vault-hits-edit" class="max-h-36 overflow-auto border border-zinc-800 rounded-lg" x-show="credMode === 'linked' || credMode === 'search'"></div>
       </div>
       <input name="url" value="{{.URL}}" placeholder="https://…" x-show="typ === 'web'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <select name="provider" x-show="typ === 'vpn'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="wireguard" {{if eq .Provider "wireguard"}}selected{{end}}>WireGuard</option>
-        <option value="openvpn" {{if eq .Provider "openvpn"}}selected{{end}}>OpenVPN</option>
-      </select>
-      <input name="config_name" value="{{.ConfigName}}" placeholder="VPN config path / name" x-show="typ === 'vpn'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="vault_url" type="url" value="{{.VaultURL}}" placeholder="Vaultwarden URL" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.SyncEmail}}" placeholder="Vaultwarden email" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="notes" value="{{.Notes}}" placeholder="Notes" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
@@ -1465,21 +1630,20 @@ function catalogSidebar(tree) {
           <option value="password" {{if eq .CredKind "password"}}selected{{end}}>Username + password</option>
           <option value="ssh_key" {{if eq .CredKind "ssh_key"}}selected{{end}}>SSH key</option>
         </select>
-        <input name="username" value="{{.Username}}" placeholder="Username" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential'"/>
-        <input name="password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password{{end}}" x-show="credKind === 'password'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'password'"/>
-        <textarea name="public_key" placeholder="SSH public key" rows="2" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'">{{.PublicKey}}</textarea>
-        <textarea name="private_key" placeholder="{{if .HasPrivateKey}}Private key saved — leave blank to keep{{else}}SSH private key{{end}}" rows="3" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"></textarea>
-        <input name="passphrase" type="password" placeholder="{{if .HasPassphrase}}Passphrase saved — leave blank to keep{{else}}Key passphrase (optional){{end}}" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"/>
+        <input name="cred_username" value="{{.Username}}" placeholder="Username" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential'"/>
+        <input name="cred_password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password{{end}}" x-show="credKind === 'password'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'password'"/>
+        <textarea name="cred_public_key" placeholder="SSH public key" rows="2" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'">{{.PublicKey}}</textarea>
+        <textarea name="cred_private_key" placeholder="{{if .HasPrivateKey}}Private key saved — leave blank to keep{{else}}SSH private key{{end}}" rows="3" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"></textarea>
+        <input name="cred_passphrase" type="password" placeholder="{{if .HasPassphrase}}Passphrase saved — leave blank to keep{{else}}Key passphrase (optional){{end}}" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"/>
       </div>
       <select name="vpn_mode" x-model="vpnMode" x-show="typ !== 'vpn' && typ !== 'sync' && typ !== 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
         <option value="inherit" {{if eqMode .Item.VPNMode "inherit"}}selected{{end}}>VPN: inherited (parent folder)</option>
         <option value="none" {{if eqMode .Item.VPNMode "none"}}selected{{end}}>VPN: none</option>
         <option value="specific" {{if eqMode .Item.VPNMode "specific"}}selected{{end}}>VPN: this entry…</option>
       </select>
-      <select name="vpn_item_id" x-show="typ !== 'vpn' && typ !== 'sync' && typ !== 'credential' && vpnMode === 'specific'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
-        <option value="">Select VPN</option>
-        {{range .VPNItems}}<option value="{{.ID}}" {{if eq .ID (deref $.Item.VPNItemID)}}selected{{end}}>{{.Name}}</option>{{end}}
-      </select>
+      <div class="sm:col-span-2 space-y-2" x-show="typ === 'vpn' || (vpnMode === 'specific' && typ !== 'sync' && typ !== 'credential')">
+        {{template "vpn_fields" .VPN}}
+      </div>
       <button class="sm:col-span-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Save changes</button>
     </form>
   </div>

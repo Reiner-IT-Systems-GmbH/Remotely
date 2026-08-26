@@ -8,6 +8,22 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+func TestCatalogVPNName(t *testing.T) {
+	cases := map[string]string{
+		"":                "VPN",
+		"Devolutions":     "VPN",
+		"devolutions":     "VPN",
+		"VPN Devolutions": "VPN",
+		"AVB":             "AVB",
+		"Stuttgart":       "Stuttgart",
+	}
+	for in, want := range cases {
+		if got := CatalogVPNName(in); got != want {
+			t.Errorf("CatalogVPNName(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
 func TestEffectiveFolderVPN(t *testing.T) {
 	rootVPN := "vpn-root"
 	childVPN := "vpn-child"

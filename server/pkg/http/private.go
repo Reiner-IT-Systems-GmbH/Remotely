@@ -101,6 +101,16 @@ func (h *Handlers) PrivateCreateFolder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if !h.bindFolderVPN(w, r, f) {
+		return
+	}
+	if f.VPNMode == models.VPNModeSpecific {
+		if err := h.store.UpdateFolder(r.Context(), f); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	h.enqueueFolderUpsert(r.Context(), f.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "folder.create.private", f.ID, f.Name, "")
 	http.Redirect(w, r, "/vault/folders/"+f.ID, http.StatusSeeOther)
 }
@@ -125,9 +135,8 @@ func (h *Handlers) PrivateUpdateFolder(w http.ResponseWriter, r *http.Request) {
 		folder.Name = name
 	}
 	folder.VPNMode = connect.NormalizeVPNMode(r.FormValue("vpn_mode"), models.VPNModeInherit)
-	folder.VPNItemID = nil
-	if folder.VPNMode == models.VPNModeSpecific {
-		folder.VPNItemID = connect.OptionalID(r.FormValue("vpn_item_id"))
+	if !h.bindFolderVPN(w, r, folder) {
+		return
 	}
 	if v := r.FormValue("row_version"); v != "" {
 		folder.RowVersion, _ = strconv.ParseInt(v, 10, 64)
@@ -136,6 +145,7 @@ func (h *Handlers) PrivateUpdateFolder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	h.enqueueFolderUpsert(r.Context(), folder.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "folder.update.private", folder.ID, folder.Name, "")
 	http.Redirect(w, r, "/vault/folders/"+folder.ID, http.StatusSeeOther)
 }
@@ -183,13 +193,16 @@ func (h *Handlers) PrivateCreateItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	if h.caps().Offline {
-		entry := &models.ItemOutboxEntry{
-			ID: uuid.NewString(), ItemID: item.ID, Operation: "item.upsert",
-			Payload: mustJSON(item), CreatedAt: now,
-		}
-		_ = h.store.EnqueueItemOutbox(r.Context(), entry)
+	if !h.bindItemVPN(w, r, item) {
+		return
 	}
+	if item.VPNMode == models.VPNModeSpecific {
+		if err := h.store.UpdateItem(r.Context(), item); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	h.enqueueItemUpsert(r.Context(), item.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.create.private", item.ID, item.Name, "")
 	http.Redirect(w, r, "/vault/folders/"+item.FolderID, http.StatusSeeOther)
 }
@@ -222,6 +235,9 @@ func (h *Handlers) PrivateUpdateItem(w http.ResponseWriter, r *http.Request) {
 	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH || next.Type == models.ItemTypeCredential {
 		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
+	if !h.bindItemVPN(w, r, next) {
+		return
+	}
 	if existing.Type == models.ItemTypeSync && string(next.Settings) == "{}" {
 		next.Type = existing.Type
 		next.Settings = existing.Settings
@@ -236,6 +252,7 @@ func (h *Handlers) PrivateUpdateItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	h.enqueueItemUpsert(r.Context(), next.ID)
 	_ = h.audit.Log(r.Context(), claims.UserID, "item.update.private", next.ID, next.Name, "")
 	http.Redirect(w, r, "/vault/items/"+next.ID, http.StatusSeeOther)
 }
