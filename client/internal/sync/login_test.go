@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/rhw/remotely/server/pkg/models"
 )
 
 func TestLogin(t *testing.T) {
@@ -36,5 +38,30 @@ func TestLoginUnauthorized(t *testing.T) {
 	_, err := Login(context.Background(), srv.URL, "x", "y", "")
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestPushOutboxEmptyPayload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sync/push" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		var entries []models.ItemOutboxEntry
+		if err := json.NewDecoder(r.Body).Decode(&entries); err != nil {
+			t.Errorf("decode: %v", err)
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if len(entries) != 1 || entries[0].Operation != "delete" {
+			t.Errorf("entries %+v", entries)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	e := New(srv.URL, "tok")
+	if err := e.PushOutbox(context.Background(), []models.ItemOutboxEntry{
+		{ID: "1", ItemID: "gone", Operation: "delete"},
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

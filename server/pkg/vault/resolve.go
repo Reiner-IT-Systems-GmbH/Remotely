@@ -4,19 +4,48 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/rhw/remotely/server/pkg/models"
 )
 
 type credSettings struct {
 	Mode        string `json:"credential_mode"`
 	Username    string `json:"username"`
 	Password    string `json:"password"`
+	PrivateKey  string `json:"private_key"`
+	PublicKey   string `json:"public_key"`
+	Passphrase  string `json:"passphrase"`
 	VaultSearch string `json:"vault_search"`
+}
+
+// Secret is a resolved username/password and/or SSH key.
+type Secret struct {
+	Username   string
+	Password   string
+	PrivateKey string
+	PublicKey  string
+	Passphrase string
+}
+
+func (s Secret) empty() bool {
+	return strings.TrimSpace(s.Username) == "" && strings.TrimSpace(s.Password) == "" && strings.TrimSpace(s.PrivateKey) == ""
 }
 
 func parseCredSettings(settings json.RawMessage) credSettings {
 	var raw credSettings
 	_ = json.Unmarshal(settings, &raw)
 	return raw
+}
+
+func SecretFromSettings(settings json.RawMessage) Secret {
+	raw := parseCredSettings(settings)
+	return Secret{
+		Username:   strings.TrimSpace(raw.Username),
+		Password:   raw.Password,
+		PrivateKey: strings.TrimSpace(raw.PrivateKey),
+		PublicKey:  strings.TrimSpace(raw.PublicKey),
+		Passphrase: raw.Passphrase,
+	}
 }
 
 // InferCredentialMode returns linked, static, or search from saved fields.
@@ -32,51 +61,146 @@ func InferCredentialMode(settings json.RawMessage, cipherID *string) string {
 	if strings.TrimSpace(raw.VaultSearch) != "" {
 		return CredModeSearch
 	}
-	if strings.TrimSpace(raw.Username) != "" {
+	if strings.TrimSpace(raw.Username) != "" || strings.TrimSpace(raw.PrivateKey) != "" {
 		return CredModeStatic
 	}
 	return CredModeSearch
 }
 
 // ResolveLogin loads username/password for an RDP/SSH item.
-// Linked and search look in both Private and Shared vault logins.
 func ResolveLogin(c *Client, settings json.RawMessage, cipherID *string, itemName string) (user, pass string, err error) {
+	sec, err := ResolveSecret(c, settings, cipherID, itemName, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return sec.Username, sec.Password, nil
+}
+
+// ResolveSecret loads username/password and SSH key material.
+// Search looks in the vault first, then catalog credential entries by name.
+func ResolveSecret(c *Client, settings json.RawMessage, cipherID *string, itemName string, catalog []models.Item) (Secret, error) {
 	raw := parseCredSettings(settings)
 	mode := InferCredentialMode(settings, cipherID)
 	switch mode {
 	case CredModeStatic:
-		user = strings.TrimSpace(raw.Username)
-		if user == "" {
-			return "", "", fmt.Errorf("set a username (static credentials)")
+		sec := SecretFromSettings(settings)
+		if sec.Username == "" && sec.PrivateKey == "" {
+			return Secret{}, fmt.Errorf("set a username (static credentials)")
 		}
-		return user, raw.Password, nil
+		return sec, nil
 	case CredModeLinked:
 		if c == nil || !c.Unlocked() {
-			return "", "", fmt.Errorf("unlock the vault to use the linked login")
+			return Secret{}, fmt.Errorf("unlock the vault to use the linked login")
 		}
 		id := ""
 		if cipherID != nil {
 			id = strings.TrimSpace(*cipherID)
 		}
 		if id == "" {
-			return "", "", fmt.Errorf("link a vault login from Private or Shared")
+			return Secret{}, fmt.Errorf("link a vault login from Private or Shared")
 		}
-		return c.DecryptLogin(id)
+		return c.DecryptSecret(id)
 	default:
 		q := strings.TrimSpace(raw.VaultSearch)
 		if q == "" {
 			q = strings.TrimSpace(itemName)
 		}
 		if q == "" {
-			return "", "", fmt.Errorf("set a vault search name, link a login, or use static username")
+			return Secret{}, fmt.Errorf("set a vault search name, link a login, or use static username")
+		}
+		if c != nil && c.Unlocked() {
+			hit := c.FindLoginByName(q)
+			if hit != nil {
+				sec, err := c.DecryptSecret(hit.ID)
+				if err != nil {
+					return Secret{}, err
+				}
+				return fillCompanionUser(sec, c, catalog, q), nil
+			}
+		}
+		if it := FindCatalogCredential(catalog, q); it != nil {
+			sec := SecretFromSettings(it.Settings)
+			if !sec.empty() {
+				return fillCompanionUser(sec, c, catalog, q), nil
+			}
 		}
 		if c == nil || !c.Unlocked() {
-			return "", "", fmt.Errorf("unlock the vault to search for %s", q)
+			return Secret{}, fmt.Errorf("unlock the vault to search for %s", q)
 		}
-		hit := c.FindLoginByName(q)
-		if hit == nil {
-			return "", "", fmt.Errorf("no vault login matching %q (searched Private and Shared)", q)
-		}
-		return c.DecryptLogin(hit.ID)
+		return Secret{}, fmt.Errorf("no vault login matching %q (searched Private and Shared)", q)
 	}
+}
+
+// FindCatalogCredential matches a reusable credential entry by RDM-style name.
+func FindCatalogCredential(items []models.Item, name string) *models.Item {
+	want := NormalizeVaultName(name)
+	if want == "" {
+		return nil
+	}
+	var prefix, partial *models.Item
+	for i := range items {
+		it := &items[i]
+		if it.Type != models.ItemTypeCredential {
+			continue
+		}
+		n := NormalizeVaultName(it.Name)
+		if n == want {
+			cp := *it
+			return &cp
+		}
+		if prefix == nil && strings.HasPrefix(n, want) {
+			cp := *it
+			prefix = &cp
+		}
+		if partial == nil && (strings.Contains(n, want) || strings.Contains(want, n)) {
+			cp := *it
+			partial = &cp
+		}
+	}
+	if prefix != nil {
+		return prefix
+	}
+	return partial
+}
+
+func fillCompanionUser(sec Secret, c *Client, catalog []models.Item, q string) Secret {
+	if strings.TrimSpace(sec.Username) != "" {
+		return sec
+	}
+	uq := companionUserQuery(q)
+	if uq == "" {
+		return sec
+	}
+	if c != nil && c.Unlocked() {
+		if hit := c.FindLoginByName(uq); hit != nil {
+			if user, err := c.DecryptSecret(hit.ID); err == nil && user.Username != "" {
+				sec.Username = user.Username
+				if sec.Password == "" {
+					sec.Password = user.Password
+				}
+				return sec
+			}
+		}
+	}
+	if it := FindCatalogCredential(catalog, uq); it != nil {
+		user := SecretFromSettings(it.Settings)
+		if user.Username != "" {
+			sec.Username = user.Username
+			if sec.Password == "" {
+				sec.Password = user.Password
+			}
+		}
+	}
+	return sec
+}
+
+// companionUserQuery maps #ARCNET_SSH → #ARCNET_USER.
+func companionUserQuery(q string) string {
+	q = strings.TrimSpace(q)
+	for _, suf := range []string{"_SSH", "_ssh"} {
+		if strings.HasSuffix(q, suf) {
+			return q[:len(q)-len(suf)] + "_USER"
+		}
+	}
+	return ""
 }

@@ -397,3 +397,24 @@ func TestDeleteFolderTreeRecursive(t *testing.T) {
 		t.Fatal("root folder was deleted")
 	}
 }
+
+func TestOutboxEmptyPayloadRoundTrip(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "empty-outbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
+		ID: "del-1", ItemID: "gone", Operation: "delete", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.ListItemOutbox(ctx)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("%+v %v", entries, err)
+	}
+	if _, err := json.Marshal(entries); err != nil {
+		t.Fatalf("empty delete payload must marshal: %v", err)
+	}
+}

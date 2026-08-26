@@ -17,13 +17,41 @@ import (
 	"github.com/rhw/remotely/server/pkg/models"
 )
 
+const (
+	CipherLogin  = 1
+	CipherSSHKey = 5
+)
+
 type Cipher struct {
-	ID             string       `json:"Id"`
-	OrganizationID *string      `json:"OrganizationId"`
-	Type           int          `json:"Type"`
-	Name           EncString    `json:"Name"`
-	Login          *LoginCipher `json:"Login,omitempty"`
-	Revision       string       `json:"RevisionDate"`
+	ID             string        `json:"Id"`
+	OrganizationID *string       `json:"OrganizationId"`
+	Type           int           `json:"Type"`
+	Name           EncString     `json:"Name"`
+	Login          *LoginCipher  `json:"Login,omitempty"`
+	SshKey         *SshKeyCipher `json:"SshKey,omitempty"`
+	Revision       string        `json:"RevisionDate"`
+}
+
+func (c *Cipher) UnmarshalJSON(b []byte) error {
+	type alias Cipher
+	var a alias
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	*c = Cipher(a)
+	var extra struct {
+		SshKey *SshKeyCipher `json:"sshKey"`
+		Login  *LoginCipher  `json:"login"`
+	}
+	if json.Unmarshal(b, &extra) == nil {
+		if c.SshKey == nil {
+			c.SshKey = extra.SshKey
+		}
+		if c.Login == nil {
+			c.Login = extra.Login
+		}
+	}
+	return nil
 }
 
 type LoginCipher struct {
@@ -34,18 +62,43 @@ type LoginCipher struct {
 	} `json:"Uris"`
 }
 
+type SshKeyCipher struct {
+	PrivateKey     EncString `json:"PrivateKey"`
+	PublicKey      EncString `json:"PublicKey"`
+	KeyFingerprint EncString `json:"KeyFingerprint"`
+}
+
+func (s *SshKeyCipher) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	load := func(dst *EncString, keys ...string) {
+		for _, k := range keys {
+			if v, ok := raw[k]; ok && string(v) != "null" {
+				_ = json.Unmarshal(v, dst)
+				return
+			}
+		}
+	}
+	load(&s.PrivateKey, "PrivateKey", "privateKey")
+	load(&s.PublicKey, "PublicKey", "publicKey")
+	load(&s.KeyFingerprint, "KeyFingerprint", "keyFingerprint")
+	return nil
+}
+
 type Client struct {
-	baseURL       string
-	httpClient    *http.Client
-	email         string
-	masterKey     []byte
-	userKey       []byte
-	ciphers       []Cipher
-	ciphersRaw    json.RawMessage
-	protectedKey  string
-	kdf           preloginResponse
-	mu            sync.RWMutex
-	unlocked      bool
+	baseURL      string
+	httpClient   *http.Client
+	email        string
+	masterKey    []byte
+	userKey      []byte
+	ciphers      []Cipher
+	ciphersRaw   json.RawMessage
+	protectedKey string
+	kdf          preloginResponse
+	mu           sync.RWMutex
+	unlocked     bool
 }
 
 func NewClient(baseURL string) *Client {
@@ -267,19 +320,41 @@ func (c *Client) GetCipher(id string) (*Cipher, error) {
 }
 
 func (c *Client) DecryptLogin(cipherID string) (username, password string, err error) {
-	cp, err := c.GetCipher(cipherID)
+	sec, err := c.DecryptSecret(cipherID)
 	if err != nil {
 		return "", "", err
 	}
+	if sec.Username == "" && sec.PrivateKey != "" {
+		return "", "", errors.New("ssh key cipher has no username")
+	}
+	return sec.Username, sec.Password, nil
+}
+
+func (c *Client) DecryptSecret(cipherID string) (Secret, error) {
+	cp, err := c.GetCipher(cipherID)
+	if err != nil {
+		return Secret{}, err
+	}
+	if cp.Type == CipherSSHKey || cp.SshKey != nil {
+		if cp.SshKey == nil {
+			return Secret{}, errors.New("not an ssh key cipher")
+		}
+		priv, err := cp.SshKey.PrivateKey.Decrypt(c.userKey)
+		if err != nil {
+			return Secret{}, err
+		}
+		pub, _ := cp.SshKey.PublicKey.Decrypt(c.userKey)
+		return Secret{PrivateKey: priv, PublicKey: pub}, nil
+	}
 	if cp.Login == nil {
-		return "", "", errors.New("not a login cipher")
+		return Secret{}, errors.New("not a login cipher")
 	}
 	u, err := cp.Login.Username.Decrypt(c.userKey)
 	if err != nil {
-		return "", "", err
+		return Secret{}, err
 	}
 	p, err := cp.Login.Password.Decrypt(c.userKey)
-	return u, p, err
+	return Secret{Username: u, Password: p}, err
 }
 
 func (c *Client) Unlocked() bool {
@@ -312,6 +387,7 @@ type Hit struct {
 	Name     string
 	Username string
 	Source   string // "private" or "shared"
+	Kind     string // login | ssh_key
 }
 
 func (c *Client) isPersonal(cp Cipher) bool {
@@ -344,18 +420,20 @@ func (c *Client) HitByID(id string) *Hit {
 		return nil
 	}
 	cp, err := c.GetCipher(id)
-	if err != nil || cp.Type != 1 {
+	if err != nil || (cp.Type != CipherLogin && cp.Type != CipherSSHKey) {
 		return nil
 	}
 	name, err := cp.Name.Decrypt(c.userKey)
 	if err != nil {
 		return nil
 	}
-	hit := Hit{ID: cp.ID, Name: name, Source: "shared"}
+	hit := Hit{ID: cp.ID, Name: name, Source: "shared", Kind: "login"}
 	if c.isPersonal(*cp) {
 		hit.Source = "private"
 	}
-	if cp.Login != nil {
+	if cp.Type == CipherSSHKey {
+		hit.Kind = "ssh_key"
+	} else if cp.Login != nil {
 		hit.Username, _ = cp.Login.Username.Decrypt(c.userKey)
 	}
 	return &hit
@@ -374,7 +452,7 @@ func (c *Client) searchHits(query string, personal bool) []Hit {
 	}
 	var out []Hit
 	for _, cp := range c.ciphers {
-		if c.isPersonal(cp) != personal || cp.Type != 1 {
+		if c.isPersonal(cp) != personal || (cp.Type != CipherLogin && cp.Type != CipherSSHKey) {
 			continue
 		}
 		name, err := cp.Name.Decrypt(c.userKey)
@@ -384,8 +462,10 @@ func (c *Client) searchHits(query string, personal bool) []Hit {
 		if q != "" && !strings.Contains(NormalizeVaultName(name), q) {
 			continue
 		}
-		hit := Hit{ID: cp.ID, Name: name, Source: src}
-		if cp.Login != nil {
+		hit := Hit{ID: cp.ID, Name: name, Source: src, Kind: "login"}
+		if cp.Type == CipherSSHKey {
+			hit.Kind = "ssh_key"
+		} else if cp.Login != nil {
 			hit.Username, _ = cp.Login.Username.Decrypt(c.userKey)
 		}
 		out = append(out, hit)

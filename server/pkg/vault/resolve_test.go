@@ -3,6 +3,8 @@ package vault
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/rhw/remotely/server/pkg/models"
 )
 
 func TestInferCredentialMode(t *testing.T) {
@@ -91,4 +93,58 @@ func TestInferCredentialModeJSON(t *testing.T) {
 	if InferCredentialMode(raw, nil) != CredModeSearch {
 		t.Fatal("search string wins over username when mode unset")
 	}
+}
+
+func TestResolveSecretCatalogCredential(t *testing.T) {
+	items := []models.Item{{
+		ID: "c1", Name: "#ARCNET_USER", Type: models.ItemTypeCredential,
+		Settings: []byte(`{"username":"arcnet","password":"pw"}`),
+	}}
+	sec, err := ResolveSecret(nil, []byte(`{"vault_search":"#ARCNET_USER"}`), nil, "jump", items)
+	if err != nil || sec.Username != "arcnet" || sec.Password != "pw" {
+		t.Fatalf("%+v %v", sec, err)
+	}
+	sec, err = ResolveSecret(nil, []byte(`{"vault_search":"ARCNET_USER"}`), nil, "", items)
+	if err != nil || sec.Username != "arcnet" {
+		t.Fatalf("hash prefix: %+v %v", sec, err)
+	}
+}
+
+func TestResolveSecretSSHKeyCipher(t *testing.T) {
+	key := make([]byte, 64)
+	for i := range key {
+		key[i] = byte(i + 7)
+	}
+	c := &Client{unlocked: true, userKey: key, ciphers: []Cipher{
+		sshKeyCipher(t, key, "k1", "", "ARCNET_SSH", "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n", "ssh-ed25519 AAAA"),
+	}}
+	sec, err := ResolveSecret(c, []byte(`{"vault_search":"#ARCNET_SSH"}`), nil, "hv", nil)
+	if err != nil || sec.PrivateKey == "" || sec.PublicKey != "ssh-ed25519 AAAA" {
+		t.Fatalf("%+v %v", sec, err)
+	}
+	if c.FindLoginByName("#ARCNET_SSH") == nil || c.FindLoginByName("#ARCNET_SSH").Kind != "ssh_key" {
+		t.Fatal("ssh key should be searchable by name")
+	}
+}
+
+func TestResolveSecretCompanionUser(t *testing.T) {
+	items := []models.Item{
+		{ID: "k1", Name: "#ARCNET_SSH", Type: models.ItemTypeCredential, Settings: []byte(`{"kind":"ssh_key","private_key":"KEY"}`)},
+		{ID: "u1", Name: "#ARCNET_USER", Type: models.ItemTypeCredential, Settings: []byte(`{"username":"arcnet","password":"pw"}`)},
+	}
+	sec, err := ResolveSecret(nil, []byte(`{"vault_search":"#ARCNET_SSH"}`), nil, "hv", items)
+	if err != nil || sec.PrivateKey != "KEY" || sec.Username != "arcnet" || sec.Password != "pw" {
+		t.Fatalf("%+v %v", sec, err)
+	}
+}
+
+func sshKeyCipher(t *testing.T, key []byte, id, org, name, priv, pub string) Cipher {
+	t.Helper()
+	cp := Cipher{ID: id, Type: CipherSSHKey, Name: mustEnc(t, key, name), SshKey: &SshKeyCipher{
+		PrivateKey: mustEnc(t, key, priv), PublicKey: mustEnc(t, key, pub),
+	}}
+	if org != "" {
+		cp.OrganizationID = &org
+	}
+	return cp
 }

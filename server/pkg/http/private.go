@@ -50,7 +50,7 @@ func (h *Handlers) PrivateFolderView(w http.ResponseWriter, r *http.Request) {
 	folderID := chi.URLParam(r, "folderID")
 	folder, err := h.store.GetFolder(r.Context(), folderID)
 	if err != nil || !folderIsPrivate(folder) {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "/vault", http.StatusSeeOther)
 		return
 	}
 	claims := claimsFrom(r.Context())
@@ -84,7 +84,7 @@ func (h *Handlers) PrivateCreateFolder(w http.ResponseWriter, r *http.Request) {
 	f := &models.Folder{
 		ID: uuid.NewString(), OrgID: r.FormValue("org_id"), OwnerUserID: &uid,
 		Name: strings.TrimSpace(r.FormValue("name")), IconKind: models.IconKindLucide, IconRef: "folder",
-		VPNMode: connect.NormalizeVPNMode(r.FormValue("vpn_mode"), models.VPNModeInherit),
+		VPNMode:    connect.NormalizeVPNMode(r.FormValue("vpn_mode"), models.VPNModeInherit),
 		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
 	}
 	if f.Name == "" {
@@ -144,7 +144,7 @@ func (h *Handlers) PrivateItemView(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemID")
 	item, err := h.store.GetItem(r.Context(), itemID)
 	if err != nil || !itemIsPrivate(item) {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "/vault", http.StatusSeeOther)
 		return
 	}
 	claims := claimsFrom(r.Context())
@@ -219,10 +219,10 @@ func (h *Handlers) PrivateUpdateItem(w http.ResponseWriter, r *http.Request) {
 	if existing.Type == models.ItemTypeVPN && next.Type == models.ItemTypeVPN {
 		next.Settings = mergeVPNSecrets(existing.Settings, next.Settings)
 	}
-	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH {
+	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH || next.Type == models.ItemTypeCredential {
 		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
-	if (existing.Type == models.ItemTypeCredential || existing.Type == models.ItemTypeSync) && string(next.Settings) == "{}" {
+	if existing.Type == models.ItemTypeSync && string(next.Settings) == "{}" {
 		next.Type = existing.Type
 		next.Settings = existing.Settings
 		next.VPNMode = existing.VPNMode

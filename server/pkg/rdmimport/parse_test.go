@@ -217,6 +217,45 @@ func TestBuildPlanRootItemsAndMissingFolder(t *testing.T) {
 	}
 }
 
+func TestBuildPlanCredentialFields(t *testing.T) {
+	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICWObGbKdQ2yMmBJuRI7IDT3SaqbYM8fLSRLCxoNJT0P alex@host"
+	exp := &Export{Connections: []Connection{
+		{
+			ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1", Name: "#ARCNET_SSH", ConnectionType: rdmCredential,
+			Credentials: &CredentialBlob{CredentialType: rdmCredSSHKey, PrivateKeyType: 1, PublicKey: pub + "\n"},
+		},
+		{
+			ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2", Name: "#ARCNET_USER", ConnectionType: rdmCredential,
+			Credentials: &CredentialBlob{UserName: "arcnet", Password: "T5Zdk6BPIIZgxqax+nRKMBN4H2+JUDTx"},
+		},
+	}}
+	plan := BuildPlan("org-1", exp)
+	byName := map[string]models.Item{}
+	for _, it := range plan.Items {
+		byName[it.Name] = it
+	}
+	var ssh models.CredentialSettings
+	if err := json.Unmarshal(byName["#ARCNET_SSH"].Settings, &ssh); err != nil {
+		t.Fatal(err)
+	}
+	if ssh.Kind != models.CredKindSSHKey || ssh.PublicKey != pub {
+		t.Fatalf("ssh cred %+v", ssh)
+	}
+	if ssh.PrivateKey != "" {
+		t.Fatal("encrypted private key must not be imported")
+	}
+	var user models.CredentialSettings
+	if err := json.Unmarshal(byName["#ARCNET_USER"].Settings, &user); err != nil {
+		t.Fatal(err)
+	}
+	if user.Kind != models.CredKindPassword || user.Username != "arcnet" {
+		t.Fatalf("user cred %+v", user)
+	}
+	if user.Password != "" {
+		t.Fatal("RDM ciphertext password must not be imported")
+	}
+}
+
 func TestBuildPlanParentPathFolder(t *testing.T) {
 	exp := &Export{Connections: []Connection{
 		{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1", Name: "PWs", Group: "", ConnectionType: rdmGroup},

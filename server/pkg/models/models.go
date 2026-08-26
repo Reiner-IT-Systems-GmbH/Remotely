@@ -82,14 +82,14 @@ type Folder struct {
 	OrgID       string    `json:"org_id"`
 	OwnerUserID *string   `json:"owner_user_id,omitempty"` // set = personal private catalog
 	ParentID    *string   `json:"parent_id,omitempty"`
-	Name       string    `json:"name"`
-	IconKind   IconKind  `json:"icon_kind"`
-	IconRef    string    `json:"icon_ref"`
-	VPNMode    VPNMode   `json:"vpn_mode"`
-	VPNItemID  *string   `json:"vpn_item_id,omitempty"`
-	RowVersion int64     `json:"row_version"`
-	UpdatedAt  time.Time `json:"updated_at"`
-	CreatedAt  time.Time `json:"created_at"`
+	Name        string    `json:"name"`
+	IconKind    IconKind  `json:"icon_kind"`
+	IconRef     string    `json:"icon_ref"`
+	VPNMode     VPNMode   `json:"vpn_mode"`
+	VPNItemID   *string   `json:"vpn_item_id,omitempty"`
+	RowVersion  int64     `json:"row_version"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type FolderACL struct {
@@ -99,12 +99,12 @@ type FolderACL struct {
 }
 
 type RDPSettings struct {
-	Host            string `json:"host"`
-	Port            int    `json:"port"`
-	Username        string `json:"username,omitempty"`
-	Password        string `json:"password,omitempty"`
-	VaultSearch     string `json:"vault_search,omitempty"`
-	CredentialMode  string `json:"credential_mode,omitempty"` // linked | static | search
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username,omitempty"`
+	Password       string `json:"password,omitempty"`
+	VaultSearch    string `json:"vault_search,omitempty"`
+	CredentialMode string `json:"credential_mode,omitempty"` // linked | static | search
 }
 
 type SSHSettings struct {
@@ -112,8 +112,26 @@ type SSHSettings struct {
 	Port           int    `json:"port"`
 	Username       string `json:"username,omitempty"`
 	Password       string `json:"password,omitempty"`
+	PrivateKey     string `json:"private_key,omitempty"`
+	Passphrase     string `json:"passphrase,omitempty"`
 	VaultSearch    string `json:"vault_search,omitempty"`
 	CredentialMode string `json:"credential_mode,omitempty"` // linked | static | search
+}
+
+const (
+	CredKindPassword = "password"
+	CredKindSSHKey   = "ssh_key"
+)
+
+// CredentialSettings is a reusable catalog entry (RDM-style #ARCNET_SSH / #ARCNET_USER).
+type CredentialSettings struct {
+	Kind        string `json:"kind,omitempty"` // password | ssh_key
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	PrivateKey  string `json:"private_key,omitempty"`
+	PublicKey   string `json:"public_key,omitempty"`
+	Passphrase  string `json:"passphrase,omitempty"`
+	VaultSearch string `json:"vault_search,omitempty"`
 }
 
 type VPNSettings struct {
@@ -173,16 +191,16 @@ type ItemOutboxEntry struct {
 
 // VaultSnapshot is a per-user Bitwarden blob. Ciphers and ProtectedKey stay EncString-encrypted.
 type VaultSnapshot struct {
-	UserID           string          `json:"user_id,omitempty"`
-	Email            string          `json:"email"`
-	ProtectedKey     string          `json:"protected_key"`
-	Ciphers          json.RawMessage `json:"ciphers"`
-	Kdf              int             `json:"kdf"`
-	KdfIterations    int             `json:"kdf_iterations"`
-	KdfMemory        int             `json:"kdf_memory"`
-	KdfParallelism   int             `json:"kdf_parallelism"`
-	Salt             string          `json:"salt"`
-	UpdatedAt        time.Time       `json:"updated_at"`
+	UserID         string          `json:"user_id,omitempty"`
+	Email          string          `json:"email"`
+	ProtectedKey   string          `json:"protected_key"`
+	Ciphers        json.RawMessage `json:"ciphers"`
+	Kdf            int             `json:"kdf"`
+	KdfIterations  int             `json:"kdf_iterations"`
+	KdfMemory      int             `json:"kdf_memory"`
+	KdfParallelism int             `json:"kdf_parallelism"`
+	Salt           string          `json:"salt"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
 type SyncDelta struct {
@@ -196,7 +214,7 @@ type SyncDelta struct {
 
 type Capabilities struct {
 	Desktop         bool       `json:"desktop"`
-	Offline         bool       `json:"offline"` // desktop can queue mutations / work from local cache
+	Offline         bool       `json:"offline"`     // desktop can queue mutations / work from local cache
 	ServerDown      bool       `json:"server_down"` // active datasource /sync or /healthz unreachable
 	VaultUnlock     bool       `json:"vault_unlock"`
 	VaultUnlocked   bool       `json:"vault_unlocked"`

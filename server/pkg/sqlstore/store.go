@@ -1,6 +1,7 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -551,6 +552,9 @@ func scanItem(row itemScanner) (models.Item, error) {
 		it.OwnerUserID = &owner.String
 	}
 	it.Settings = json.RawMessage(settings)
+	if len(bytes.TrimSpace(it.Settings)) == 0 {
+		it.Settings = json.RawMessage(`{}`)
+	}
 	it.VPNMode = models.VPNMode(vpnMode)
 	if it.VPNMode == "" {
 		it.VPNMode = models.VPNModeInherit
@@ -690,8 +694,9 @@ func (s *Store) LastAuditHash(ctx context.Context) (string, error) {
 }
 
 func (s *Store) EnqueueItemOutbox(ctx context.Context, entry *models.ItemOutboxEntry) error {
+	payload := models.NormalizeRawJSON(entry.Payload)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO item_outbox (id,item_id,operation,payload,created_at) VALUES (?,?,?,?,?)`,
-		entry.ID, entry.ItemID, entry.Operation, string(entry.Payload), entry.CreatedAt)
+		entry.ID, entry.ItemID, entry.Operation, string(payload), entry.CreatedAt)
 	return err
 }
 
@@ -837,7 +842,7 @@ func (s *Store) ListItemOutbox(ctx context.Context) ([]models.ItemOutboxEntry, e
 		if err := rows.Scan(&e.ID, &e.ItemID, &e.Operation, &payload, &e.CreatedAt); err != nil {
 			return nil, err
 		}
-		e.Payload = json.RawMessage(payload)
+		e.Payload = models.NormalizeRawJSON(json.RawMessage(payload))
 		out = append(out, e)
 	}
 	return out, rows.Err()

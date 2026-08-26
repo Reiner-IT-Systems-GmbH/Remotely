@@ -3,6 +3,7 @@ package term
 import (
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,12 +20,14 @@ type Info struct {
 }
 
 type Credentials struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
-	Title    string
-	ItemID   string
+	Host       string
+	Port       int
+	Username   string
+	Password   string
+	PrivateKey string
+	Passphrase string
+	Title      string
+	ItemID     string
 }
 
 type Session struct {
@@ -55,9 +58,16 @@ func (h *Hub) OpenSSH(cred Credentials) (Info, error) {
 	if cred.Username == "" {
 		return Info{}, fmt.Errorf("SSH username missing - unlock the vault so #%s can be resolved", cred.Title)
 	}
+	auth, err := sshAuthMethods(cred)
+	if err != nil {
+		return Info{}, err
+	}
+	if len(auth) == 0 {
+		return Info{}, fmt.Errorf("no SSH password or private key")
+	}
 	cfg := &ssh.ClientConfig{
 		User:            cred.Username,
-		Auth:            sshAuth(cred.Password),
+		Auth:            auth,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         15 * time.Second,
 	}
@@ -116,19 +126,38 @@ func (h *Hub) OpenSSH(cred Credentials) (Info, error) {
 	return s.Info, nil
 }
 
-func sshAuth(password string) []ssh.AuthMethod {
+func sshAuthMethods(cred Credentials) ([]ssh.AuthMethod, error) {
 	var methods []ssh.AuthMethod
-	if password != "" {
-		methods = append(methods, ssh.Password(password))
+	if k := strings.TrimSpace(cred.PrivateKey); k != "" {
+		signer, err := parseSigner(k, cred.Passphrase)
+		if err != nil {
+			return nil, fmt.Errorf("SSH private key: %w", err)
+		}
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+	if cred.Password != "" {
+		methods = append(methods, ssh.Password(cred.Password))
 		methods = append(methods, ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
 			answers := make([]string, len(questions))
 			for i := range questions {
-				answers[i] = password
+				answers[i] = cred.Password
 			}
 			return answers, nil
 		}))
 	}
-	return methods
+	return methods, nil
+}
+
+func parseSigner(priv, pass string) (ssh.Signer, error) {
+	key := []byte(priv)
+	signer, err := ssh.ParsePrivateKey(key)
+	if err == nil {
+		return signer, nil
+	}
+	if strings.TrimSpace(pass) != "" {
+		return ssh.ParsePrivateKeyWithPassphrase(key, []byte(pass))
+	}
+	return nil, err
 }
 
 func (h *Hub) Get(id string) *Session {

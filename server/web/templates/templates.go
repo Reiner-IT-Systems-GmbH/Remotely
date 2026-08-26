@@ -85,11 +85,11 @@ func Shell(data ShellData) Component {
 		"Datasources":      data.Datasources,
 		"ActiveDatasource": data.ActiveDatasource,
 		"Tree":             data.Tree,
-		"CatalogPrivate": data.CatalogPrivate,
-		"CatalogOrgID":   data.CatalogOrgID,
-		"CreatePrefix":   data.CreatePrefix,
-		"CreateParentID": data.CreateParentID,
-		"CanCreate":      data.CreateParentID != "" && data.CatalogOrgID != "",
+		"CatalogPrivate":   data.CatalogPrivate,
+		"CatalogOrgID":     data.CatalogOrgID,
+		"CreatePrefix":     data.CreatePrefix,
+		"CreateParentID":   data.CreateParentID,
+		"CanCreate":        data.CreateParentID != "" && data.CatalogOrgID != "",
 		// template.JS keeps JSON as a raw JS/JSON literal inside <script>; template.HTML
 		// still gets string-escaped in script context and breaks Alpine parsing.
 		"TreeJSON": template.JS(treeJSON),
@@ -207,30 +207,35 @@ type FolderPage struct {
 }
 
 type ItemPage struct {
-	Item         *models.Item
-	Caps         models.Capabilities
-	DeepLink     string
-	RoutePrefix  string
-	VPNItems     []models.Item
-	EffectiveVPN string
-	VPNLabel     string
-	Host         string
-	Port         int
-	Username     string
-	URL          string
-	Provider     string
-	ConfigName   string
-	VaultSearch  string
-	VaultURL     string
-	SyncEmail    string
-	Notes        string
-	CredMode     string
-	CredSource   string
-	HasPassword  bool
-	Error        string
-	Notice       string
-	Edit         bool
-	Audit        []AuditRow
+	Item           *models.Item
+	Caps           models.Capabilities
+	DeepLink       string
+	RoutePrefix    string
+	VPNItems       []models.Item
+	EffectiveVPN   string
+	VPNLabel       string
+	Host           string
+	Port           int
+	Username       string
+	URL            string
+	Provider       string
+	ConfigName     string
+	VaultSearch    string
+	VaultURL       string
+	SyncEmail      string
+	Notes          string
+	CredMode       string
+	CredKind       string
+	CredSource     string
+	HasPassword    bool
+	HasPrivateKey  bool
+	HasPassphrase  bool
+	PublicKey      string
+	PublicKeyShort string
+	Error          string
+	Notice         string
+	Edit           bool
+	Audit          []AuditRow
 }
 
 func FolderContent(page FolderPage) Component {
@@ -338,7 +343,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
 {{.OfflineBanner}}
 <script type="application/json" id="catalog-tree-data">{{.TreeJSON}}</script>
 <div class="flex h-full min-h-0">
@@ -479,12 +484,21 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
           <input type="hidden" name="org_id" value="{{.CatalogOrgID}}"/>
           <input type="hidden" name="folder_id" value="{{.CreateParentID}}"/>
           <input type="hidden" name="type" :value="createKind"/>
-          <input type="hidden" name="vpn_mode" value="inherit"/>
-          <p class="text-xs text-zinc-500">VPN inherits from the folder unless you change it on the entry later.</p>
+          <input type="hidden" name="vpn_mode" :value="createKind === 'credential' || createKind === 'sync' ? 'none' : 'inherit'"/>
+          <p class="text-xs text-zinc-500" x-show="createKind !== 'credential' && createKind !== 'sync'">VPN inherits from the folder unless you change it on the entry later.</p>
+          <p class="text-xs text-zinc-500" x-show="createKind === 'credential'">Reusable username, password, or SSH key. Sessions can search this name (e.g. #ARCNET_SSH).</p>
           <input name="name" placeholder="Name" required autofocus class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="host" placeholder="Host" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="port" placeholder="Port" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-          <input name="username" placeholder="Username (optional)" x-show="createKind === 'rdp' || createKind === 'ssh'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <input name="username" placeholder="Username (optional)" x-show="createKind === 'rdp' || createKind === 'ssh' || createKind === 'credential'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <select name="cred_kind" x-model="credKind" x-show="createKind === 'credential'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
+            <option value="password">Username + password</option>
+            <option value="ssh_key">SSH key</option>
+          </select>
+          <input name="password" type="password" placeholder="Password" x-show="createKind === 'credential' && credKind === 'password'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+          <textarea name="public_key" placeholder="SSH public key" rows="2" x-show="createKind === 'credential' && credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs"></textarea>
+          <textarea name="private_key" placeholder="SSH private key" rows="3" x-show="createKind === 'credential' && credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs"></textarea>
+          <input name="passphrase" type="password" placeholder="Key passphrase (optional)" x-show="createKind === 'credential' && credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="url" placeholder="https://…" x-show="createKind === 'web'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="vault_url" type="url" placeholder="Vaultwarden URL" x-show="createKind === 'sync'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
           <input name="email" type="email" placeholder="Vaultwarden email" x-show="createKind === 'sync'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
@@ -1285,12 +1299,14 @@ function catalogSidebar(tree) {
   {{end}}
 </div>{{end}}
 
-{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false, credMode: '{{if .CredMode}}{{.CredMode}}{{else}}search{{end}}' }">
+{{define "item"}}<div class="max-w-3xl space-y-6" x-data="{ typ: '{{.Item.Type}}', vpnMode: '{{if .Item.VPNMode}}{{.Item.VPNMode}}{{else}}inherit{{end}}', edit: {{if .Edit}}true{{else}}false{{end}}, runSync: false, credMode: '{{if .CredMode}}{{.CredMode}}{{else}}search{{end}}', credKind: '{{if .CredKind}}{{.CredKind}}{{else}}password{{end}}' }">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if eqType .Item.Type "sync"}}Bitwarden Sync{{else}}{{.Item.Type}}{{end}}</p>
+      <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if eqType .Item.Type "sync"}}Bitwarden Sync{{else if eqType .Item.Type "credential"}}Credential{{else}}{{.Item.Type}}{{end}}</p>
       <h2 class="text-2xl font-semibold tracking-tight text-zinc-50">{{.Item.Name}}</h2>
-      {{if ne (printf "%s" .Item.Type) "sync"}}<p class="text-sm text-zinc-400 mt-1">{{.VPNLabel}}</p>{{else}}<p class="text-sm text-zinc-400 mt-1">Source folder entry for Private vault pulls</p>{{end}}
+      {{if eqType .Item.Type "sync"}}<p class="text-sm text-zinc-400 mt-1">Source folder entry for Private vault pulls</p>
+      {{else if eqType .Item.Type "credential"}}<p class="text-sm text-zinc-400 mt-1">Reusable username, password, or SSH key for other sessions</p>
+      {{else}}<p class="text-sm text-zinc-400 mt-1">{{.VPNLabel}}</p>{{end}}
     </div>
     <div class="flex flex-wrap gap-2">
       {{if eqType .Item.Type "sync"}}
@@ -1328,7 +1344,7 @@ function catalogSidebar(tree) {
     <div class="px-4 py-3 border-b border-zinc-800/80 text-xs uppercase tracking-wider text-zinc-500">{{if eqType .Item.Type "sync"}}Sync specs{{else}}Entry specs{{end}}</div>
     <dl class="divide-y divide-zinc-800/60 text-sm">
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Type</dt><dd class="text-zinc-200 uppercase">{{.Item.Type}}</dd></div>
-      {{if ne (printf "%s" .Item.Type) "sync"}}
+      {{if and (ne (printf "%s" .Item.Type) "sync") (ne (printf "%s" .Item.Type) "credential")}}
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">VPN</dt><dd class="text-zinc-200 text-right">{{.VPNLabel}}{{if .EffectiveVPN}} <span class="text-zinc-500">({{.EffectiveVPN}})</span>{{end}}</dd></div>
       {{end}}
       {{if or (eqType .Item.Type "rdp") (eqType .Item.Type "ssh")}}
@@ -1339,6 +1355,16 @@ function catalogSidebar(tree) {
         {{else}}Search{{if .VaultSearch}} · {{.VaultSearch}}{{else}} · vault name{{end}}
         {{end}}
       </dd></div>
+      {{end}}
+      {{if eqType .Item.Type "credential"}}
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Kind</dt><dd class="text-zinc-200">{{if eq .CredKind "ssh_key"}}SSH key{{else}}Username / password{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Username</dt><dd class="font-mono text-zinc-200">{{if .Username}}{{.Username}}{{else}}—{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Password</dt><dd class="text-zinc-200">{{if .HasPassword}}saved{{else}}—{{end}}</dd></div>
+      {{if or (eq .CredKind "ssh_key") .PublicKey .HasPrivateKey}}
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Public key</dt><dd class="font-mono text-zinc-200 text-right text-xs break-all max-w-[20rem]">{{if .PublicKeyShort}}{{.PublicKeyShort}}{{else}}—{{end}}</dd></div>
+      <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Private key</dt><dd class="text-zinc-200">{{if .HasPrivateKey}}saved{{else}}—{{end}}</dd></div>
+      {{if .HasPassphrase}}<div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">Passphrase</dt><dd class="text-zinc-200">saved</dd></div>{{end}}
+      {{end}}
       {{end}}
       {{if eqType .Item.Type "web"}}
       <div class="flex justify-between gap-4 px-4 py-2.5"><dt class="text-zinc-500">URL</dt><dd class="font-mono text-zinc-200 truncate max-w-[20rem]">{{if .URL}}{{.URL}}{{else}}—{{end}}</dd></div>
@@ -1373,7 +1399,7 @@ function catalogSidebar(tree) {
       <input name="host" value="{{.Host}}" placeholder="Host" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="port" value="{{if .Port}}{{.Port}}{{end}}" placeholder="Port" x-show="typ !== 'vpn' && typ !== 'web' && typ !== 'credential' && typ !== 'sync'" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <div class="sm:col-span-2 space-y-2" x-show="typ === 'rdp' || typ === 'ssh'">
-        <input type="hidden" name="credential_mode" :value="credMode"/>
+        <input type="hidden" name="credential_mode" :value="credMode" :disabled="typ !== 'rdp' && typ !== 'ssh'"/>
         <p class="text-xs uppercase tracking-wider text-zinc-500">Credentials</p>
         <div class="flex gap-1 p-0.5 rounded-lg bg-zinc-950 border border-zinc-800">
           <button type="button" class="flex-1 text-xs px-2 py-1.5 rounded-md" :class="credMode === 'linked' ? 'bg-emerald-600/90 text-white' : 'text-zinc-400 hover:text-zinc-200'" @click="credMode='linked'">Linked</button>
@@ -1389,13 +1415,15 @@ function catalogSidebar(tree) {
           {{if .VaultSearch}}<p class="text-xs text-emerald-300" id="linked-vault-label">Linked: {{.VaultSearch}}{{if .CredSource}} · {{.CredSource}}{{end}}</p>{{else}}<p class="text-xs text-zinc-500" id="linked-vault-label">No login linked yet.</p>{{end}}
         </div>
         <div x-show="credMode === 'static'" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <input name="username" value="{{.Username}}" placeholder="Username" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static'"/>
-          <input name="password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password (optional){{end}}" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static'"/>
+          <input name="username" value="{{.Username}}" placeholder="Username" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static' || (typ !== 'rdp' && typ !== 'ssh')"/>
+          <input name="password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password (optional){{end}}" class="px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static' || (typ !== 'rdp' && typ !== 'ssh')"/>
+          <textarea name="private_key" placeholder="{{if .HasPrivateKey}}Private key saved — leave blank to keep{{else}}SSH private key (optional){{end}}" rows="3" x-show="typ === 'ssh'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="credMode !== 'static' || typ !== 'ssh'"></textarea>
+          <input name="passphrase" type="password" placeholder="{{if .HasPassphrase}}Passphrase saved — leave blank to keep{{else}}Key passphrase (optional){{end}}" x-show="typ === 'ssh'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="credMode !== 'static' || typ !== 'ssh'"/>
         </div>
         <div x-show="credMode === 'search'" class="space-y-2">
-          <p class="text-xs text-zinc-500">Look up by name at connect time in Private and Shared. <span class="font-mono">#ARCNET_SSH</span> and <span class="font-mono">ARCNET_SSH</span> both match.</p>
+          <p class="text-xs text-zinc-500">Look up by name at connect time in the vault and catalog credential entries. <span class="font-mono">#ARCNET_SSH</span> and <span class="font-mono">ARCNET_SSH</span> both match.</p>
           <input name="vault_search" value="{{.VaultSearch}}" placeholder="Vault name (e.g. ARCNET_SSH)" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"
-            hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-edit" :disabled="credMode !== 'search'"/>
+            hx-get="/vault/search" hx-trigger="keyup changed delay:200ms" hx-target="#vault-hits-edit" :disabled="credMode !== 'search' || (typ !== 'rdp' && typ !== 'ssh')"/>
         </div>
         <div id="vault-hits-edit" class="max-h-36 overflow-auto border border-zinc-800 rounded-lg" x-show="credMode === 'linked' || credMode === 'search'"></div>
       </div>
@@ -1408,6 +1436,18 @@ function catalogSidebar(tree) {
       <input name="vault_url" type="url" value="{{.VaultURL}}" placeholder="Vaultwarden URL" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.SyncEmail}}" placeholder="Vaultwarden email" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="notes" value="{{.Notes}}" placeholder="Notes" x-show="typ === 'sync'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+      <div class="sm:col-span-2 space-y-2" x-show="typ === 'credential'">
+        <p class="text-xs uppercase tracking-wider text-zinc-500">Credential</p>
+        <select name="cred_kind" x-model="credKind" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential'">
+          <option value="password" {{if eq .CredKind "password"}}selected{{end}}>Username + password</option>
+          <option value="ssh_key" {{if eq .CredKind "ssh_key"}}selected{{end}}>SSH key</option>
+        </select>
+        <input name="username" value="{{.Username}}" placeholder="Username" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential'"/>
+        <input name="password" type="password" placeholder="{{if .HasPassword}}Password saved — leave blank to keep{{else}}Password{{end}}" x-show="credKind === 'password'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'password'"/>
+        <textarea name="public_key" placeholder="SSH public key" rows="2" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'">{{.PublicKey}}</textarea>
+        <textarea name="private_key" placeholder="{{if .HasPrivateKey}}Private key saved — leave blank to keep{{else}}SSH private key{{end}}" rows="3" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm font-mono text-xs" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"></textarea>
+        <input name="passphrase" type="password" placeholder="{{if .HasPassphrase}}Passphrase saved — leave blank to keep{{else}}Key passphrase (optional){{end}}" x-show="credKind === 'ssh_key'" class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm" :disabled="typ !== 'credential' || credKind !== 'ssh_key'"/>
+      </div>
       <select name="vpn_mode" x-model="vpnMode" x-show="typ !== 'vpn' && typ !== 'sync' && typ !== 'credential'" class="sm:col-span-2 px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm">
         <option value="inherit" {{if eqMode .Item.VPNMode "inherit"}}selected{{end}}>VPN: inherited (parent folder)</option>
         <option value="none" {{if eqMode .Item.VPNMode "none"}}selected{{end}}>VPN: none</option>
@@ -1481,7 +1521,7 @@ function catalogSidebar(tree) {
 {{else}}{{range .Hits}}
 <button type="button" class="block w-full text-left px-4 py-2 hover:bg-zinc-800 text-sm" data-id="{{.ID}}" data-name="{{.Name}}" data-source="{{.Source}}" onclick="applyVaultHit(this)">
   <span class="font-medium">{{.Name}}</span>
-  <span class="text-zinc-500 text-xs">{{.Username}}</span>
+  {{if .Username}}<span class="text-zinc-500 text-xs">{{.Username}}</span>{{else if eq .Kind "ssh_key"}}<span class="text-zinc-500 text-xs">SSH key</span>{{end}}
   {{if .Source}}<span class="text-[10px] uppercase tracking-wide text-zinc-600 ml-1">{{.Source}}</span>{{end}}
 </button>
 {{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No logins match in Private or Shared vault.</p>{{end}}{{end}}{{end}}

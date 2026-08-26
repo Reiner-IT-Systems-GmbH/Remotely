@@ -48,6 +48,18 @@ func TestItemFromFormCredentialModes(t *testing.T) {
 	if linked.CredentialCipherID == nil || *linked.CredentialCipherID != "cipher-9" {
 		t.Fatalf("linked cipher %+v", linked.CredentialCipherID)
 	}
+
+	cred := itemFromForm(formReq(url.Values{
+		"type": {"credential"}, "org_id": {"o"}, "folder_id": {"f"}, "name": {"#ARCNET_SSH"},
+		"cred_kind": {"ssh_key"}, "username": {"arcnet"}, "public_key": {"ssh-ed25519 AAAA"}, "private_key": {"-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n"},
+	}))
+	_ = json.Unmarshal(cred.Settings, &raw)
+	if raw["kind"] != "ssh_key" || raw["username"] != "arcnet" || raw["public_key"] != "ssh-ed25519 AAAA" {
+		t.Fatalf("credential %+v", raw)
+	}
+	if raw["private_key"] == nil || cred.VPNMode != "none" {
+		t.Fatalf("credential secrets/vpn %+v %s", raw, cred.VPNMode)
+	}
 }
 
 func formReq(v url.Values) *http.Request {

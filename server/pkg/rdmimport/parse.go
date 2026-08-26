@@ -26,6 +26,7 @@ const (
 	rdmCredential = 26
 	rdmSync       = 59
 	rdmSSH        = 77
+	rdmCredSSHKey = 14 // Credentials.CredentialType for SSH private keys
 )
 
 // VPN.Mode 5 is Inherited in RDM JSON exports from this tenant.
@@ -49,7 +50,35 @@ type Connection struct {
 	GroupDetails                       *GroupDetails   `json:"GroupDetails"`
 	CredentialPrivateVaultSearchString string          `json:"CredentialPrivateVaultSearchString"`
 	CredentialConnectionSavedPath      string          `json:"CredentialConnectionSavedPath"`
+	Credentials                        *CredentialBlob `json:"Credentials"`
 	Sync                               json.RawMessage `json:"Sync"`
+}
+
+// CredentialBlob is the RDM Credentials object on ConnectionType 26.
+type CredentialBlob struct {
+	CredentialType int    `json:"CredentialType"`
+	UserName       string `json:"UserName"`
+	Username       string `json:"Username"`
+	Domain         string `json:"Domain"`
+	Password       string `json:"Password"`
+	PublicKey      string `json:"PublicKey"`
+	PrivateKey     string `json:"PrivateKey"`
+	Passphrase     string `json:"Passphrase"`
+	PrivateKeyType int    `json:"PrivateKeyType"`
+}
+
+func (c *CredentialBlob) username() string {
+	if c == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(c.UserName); s != "" {
+		return s
+	}
+	u := strings.TrimSpace(c.Username)
+	if d := strings.TrimSpace(c.Domain); d != "" && u != "" && !strings.Contains(u, `\`) {
+		return d + `\` + u
+	}
+	return u
 }
 
 type Terminal struct {
@@ -310,11 +339,7 @@ func connectionItem(orgID, folderID string, c Connection, now time.Time) (models
 	case rdmCredential:
 		item.Type = models.ItemTypeCredential
 		item.VPNMode = models.VPNModeNone
-		item.Settings = mustJSON(map[string]string{
-			"vault_search": c.CredentialPrivateVaultSearchString,
-			"saved_path":   c.CredentialConnectionSavedPath,
-			"rdm_id":       c.ID,
-		})
+		item.Settings = mustJSON(credentialSettings(c))
 	case rdmSync:
 		item.Type = models.ItemTypeSync
 		item.VPNMode = models.VPNModeNone
@@ -484,6 +509,37 @@ func (w wireGuardXML) peerKeepalive() int {
 type sonicWallXML struct {
 	Server   string `xml:"Server"`
 	UserName string `xml:"UserName"`
+}
+
+func credentialSettings(c Connection) models.CredentialSettings {
+	cs := models.CredentialSettings{
+		Kind:        models.CredKindPassword,
+		VaultSearch: strings.TrimSpace(c.CredentialPrivateVaultSearchString),
+	}
+	if c.Credentials == nil {
+		return cs
+	}
+	cs.Username = c.Credentials.username()
+	cs.PublicKey = strings.TrimSpace(c.Credentials.PublicKey)
+	cs.Password = plaintextSecret(c.Credentials.Password)
+	cs.PrivateKey = plaintextSecret(c.Credentials.PrivateKey)
+	cs.Passphrase = plaintextSecret(c.Credentials.Passphrase)
+	if c.Credentials.CredentialType == rdmCredSSHKey || cs.PublicKey != "" || cs.PrivateKey != "" {
+		cs.Kind = models.CredKindSSHKey
+	}
+	return cs
+}
+
+// plaintextSecret keeps PEM keys; RDM ciphertext and Safe* blobs are skipped.
+func plaintextSecret(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "BEGIN") && strings.Contains(s, "KEY") {
+		return s
+	}
+	return ""
 }
 
 func sanitizedSync(raw json.RawMessage) map[string]interface{} {

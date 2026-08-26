@@ -493,7 +493,6 @@ func (d *DesktopApp) SyncNow(ctx context.Context) error {
 	}
 	if err := d.flushOutbox(ctx); err != nil {
 		log.Printf("outbox push: %v", err)
-		return err
 	}
 	since := time.Time{}
 	if d.lastSync != nil && !d.catalogNeedsFullPull(ctx) {
@@ -773,7 +772,13 @@ func fileExists(path string) bool {
 }
 
 func (d *DesktopApp) resolveVaultLogin(item *models.Item) (user, pass string, err error) {
-	return vault.ResolveLogin(d.vault, item.Settings, item.CredentialCipherID, item.Name)
+	sec, err := d.resolveSecret(item)
+	return sec.Username, sec.Password, err
+}
+
+func (d *DesktopApp) resolveSecret(item *models.Item) (vault.Secret, error) {
+	catalog, _ := d.Store.ListItemsSince(context.Background(), time.Time{})
+	return vault.ResolveSecret(d.vault, item.Settings, item.CredentialCipherID, item.Name, catalog)
 }
 
 func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, error) {
@@ -840,24 +845,37 @@ func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, er
 func (d *DesktopApp) openEmbeddedSSH(item *models.Item) (string, error) {
 	var settings models.SSHSettings
 	_ = json.Unmarshal(item.Settings, &settings)
-	user, pass, err := d.resolveVaultLogin(item)
+	sec, err := d.resolveSecret(item)
 	if err != nil {
 		return "", err
 	}
-	if user != "" {
-		settings.Username = user
+	if sec.Username != "" {
+		settings.Username = sec.Username
 	}
 	if settings.Host == "" {
 		return "", fmt.Errorf("SSH host is empty")
 	}
 	if settings.Username == "" {
-		return "", fmt.Errorf("no SSH username — link a vault login, search by name, or set static credentials")
+		return "", fmt.Errorf("no SSH username - link a vault login, search a credential entry, or set static credentials")
 	}
 	if d.termHub == nil {
 		return "", fmt.Errorf("embedded SSH is not available")
 	}
+	pass := sec.Password
+	if pass == "" {
+		pass = settings.Password
+	}
+	key := sec.PrivateKey
+	if key == "" {
+		key = settings.PrivateKey
+	}
+	phrase := sec.Passphrase
+	if phrase == "" {
+		phrase = settings.Passphrase
+	}
 	info, err := d.termHub.OpenSSH(term.Credentials{
 		Host: settings.Host, Port: settings.Port, Username: settings.Username, Password: pass,
+		PrivateKey: key, Passphrase: phrase,
 		Title: item.Name, ItemID: item.ID,
 	})
 	if err != nil {

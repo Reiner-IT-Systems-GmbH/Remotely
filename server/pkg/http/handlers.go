@@ -46,10 +46,10 @@ type Handlers struct {
 
 // VaultRemoteAPI pulls/pushes the encrypted vault snapshot and ties desktop session unlock.
 type VaultRemoteAPI struct {
-	Pull            func(ctx context.Context) (*models.VaultSnapshot, error)
-	Push            func(ctx context.Context, snap *models.VaultSnapshot) error
-	OnUnlock        func(email, password string) // remember datasource password for the session
-	EnsureUnlocked  func(ctx context.Context)    // re-unlock from session password if needed
+	Pull           func(ctx context.Context) (*models.VaultSnapshot, error)
+	Push           func(ctx context.Context, snap *models.VaultSnapshot) error
+	OnUnlock       func(email, password string) // remember datasource password for the session
+	EnsureUnlocked func(ctx context.Context)    // re-unlock from session password if needed
 }
 
 type SessionAPI struct {
@@ -316,7 +316,7 @@ func (h *Handlers) FolderView(w http.ResponseWriter, r *http.Request) {
 	folderID := chi.URLParam(r, "folderID")
 	folder, err := h.store.GetFolder(r.Context(), folderID)
 	if err != nil {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	if folderIsPrivate(folder) {
@@ -336,7 +336,7 @@ func (h *Handlers) ItemView(w http.ResponseWriter, r *http.Request) {
 	itemID := chi.URLParam(r, "itemID")
 	item, err := h.store.GetItem(r.Context(), itemID)
 	if err != nil {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	if itemIsPrivate(item) {
@@ -483,10 +483,10 @@ func (h *Handlers) UpdateItem(w http.ResponseWriter, r *http.Request) {
 	if existing.Type == models.ItemTypeVPN && next.Type == models.ItemTypeVPN {
 		next.Settings = mergeVPNSecrets(existing.Settings, next.Settings)
 	}
-	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH {
+	if next.Type == models.ItemTypeRDP || next.Type == models.ItemTypeSSH || next.Type == models.ItemTypeCredential {
 		next.Settings = mergeItemSecrets(existing.Settings, next.Settings)
 	}
-	if (existing.Type == models.ItemTypeCredential || existing.Type == models.ItemTypeSync) && string(next.Settings) == "{}" {
+	if existing.Type == models.ItemTypeSync && string(next.Settings) == "{}" {
 		next.Type = existing.Type
 		next.Settings = existing.Settings
 		next.VPNMode = existing.VPNMode
@@ -649,12 +649,7 @@ func itemFromForm(r *http.Request) *models.Item {
 			settings["url"] = r.FormValue("host")
 		}
 	case models.ItemTypeCredential:
-		if s := r.FormValue("settings_json"); s != "" {
-			var raw map[string]interface{}
-			if json.Unmarshal([]byte(s), &raw) == nil {
-				settings = raw
-			}
-		}
+		applyCredentialEntryForm(r, settings)
 	case models.ItemTypeSync:
 		settings["vault_url"] = strings.TrimSpace(r.FormValue("vault_url"))
 		settings["email"] = strings.TrimSpace(r.FormValue("email"))
@@ -692,10 +687,42 @@ func itemFromForm(r *http.Request) *models.Item {
 	} else if cid := strings.TrimSpace(r.FormValue("credential_cipher_id")); cid != "" {
 		item.CredentialCipherID = &cid
 	}
+	if typ == models.ItemTypeCredential || typ == models.ItemTypeSync {
+		item.VPNMode = models.VPNModeNone
+		item.VPNItemID = nil
+	}
 	if item.VPNMode == models.VPNModeSpecific {
 		item.VPNItemID = connect.OptionalID(r.FormValue("vpn_item_id"))
 	}
 	return item
+}
+
+func applyCredentialEntryForm(r *http.Request, settings map[string]interface{}) {
+	user := strings.TrimSpace(r.FormValue("username"))
+	pub := strings.TrimSpace(r.FormValue("public_key"))
+	kind := strings.ToLower(strings.TrimSpace(r.FormValue("cred_kind")))
+	if kind != models.CredKindSSHKey && kind != models.CredKindPassword {
+		if pub != "" || strings.TrimSpace(r.FormValue("private_key")) != "" {
+			kind = models.CredKindSSHKey
+		} else {
+			kind = models.CredKindPassword
+		}
+	}
+	settings["kind"] = kind
+	settings["username"] = user
+	settings["public_key"] = pub
+	if p := r.FormValue("password"); p != "" {
+		settings["password"] = p
+	}
+	if k := r.FormValue("private_key"); strings.TrimSpace(k) != "" {
+		settings["private_key"] = k
+	}
+	if p := r.FormValue("passphrase"); p != "" {
+		settings["passphrase"] = p
+	}
+	if vs := strings.TrimSpace(r.FormValue("vault_search")); vs != "" {
+		settings["vault_search"] = vs
+	}
 }
 
 func applyCredentialForm(r *http.Request, settings map[string]interface{}) *string {
@@ -717,6 +744,12 @@ func applyCredentialForm(r *http.Request, settings map[string]interface{}) *stri
 		settings["username"] = user
 		if p := r.FormValue("password"); p != "" {
 			settings["password"] = p
+		}
+		if k := strings.TrimSpace(r.FormValue("private_key")); k != "" {
+			settings["private_key"] = k
+		}
+		if p := r.FormValue("passphrase"); p != "" {
+			settings["passphrase"] = p
 		}
 		return nil
 	case vault.CredModeLinked:
@@ -753,6 +786,18 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 			var web models.WebSettings
 			_ = json.Unmarshal(it.Settings, &web)
 			row.Host = web.URL
+		}
+		if row.Host == "" && it.Type == models.ItemTypeCredential {
+			var cs models.CredentialSettings
+			_ = json.Unmarshal(it.Settings, &cs)
+			switch {
+			case cs.Username != "":
+				row.Host = cs.Username
+			case cs.Kind == models.CredKindSSHKey || cs.PublicKey != "" || cs.PrivateKey != "":
+				row.Host = "SSH key"
+			default:
+				row.Host = "Username / password"
+			}
 		}
 		if row.Host == "" && it.Type == models.ItemTypeSync {
 			var sync struct {
@@ -798,7 +843,7 @@ func folderPage(folder *models.Folder, folders []models.Folder, items, orgItems 
 		Folder: folder, Nav: folderNav(folders, folder.ID), Items: rows, Children: children,
 		ChildCards: childCards, VPNItems: vpnItems, Caps: caps, EffectiveVPN: itemName(eff),
 		RoutePrefix: routePrefix, Private: private,
-		ShowImport: !private && (folder.ParentID == nil || *folder.ParentID == ""),
+		ShowImport:  !private && (folder.ParentID == nil || *folder.ParentID == ""),
 		ShowTitle:   !isCatalogRootFolder(folder),
 		FolderCount: len(children), ItemCount: len(rows),
 	}
@@ -848,6 +893,25 @@ func itemPage(item *models.Item, folders []models.Folder, orgItems []models.Item
 		if p, ok := raw["password"].(string); ok && strings.TrimSpace(p) != "" {
 			page.HasPassword = true
 		}
+		if k, ok := raw["kind"].(string); ok {
+			page.CredKind = k
+		}
+		if pk, ok := raw["public_key"].(string); ok {
+			page.PublicKey = strings.TrimSpace(pk)
+			page.PublicKeyShort = shortKey(page.PublicKey)
+		}
+		if pk, ok := raw["private_key"].(string); ok && strings.TrimSpace(pk) != "" {
+			page.HasPrivateKey = true
+		}
+		if pp, ok := raw["passphrase"].(string); ok && strings.TrimSpace(pp) != "" {
+			page.HasPassphrase = true
+		}
+	}
+	if page.CredKind == "" && (page.PublicKey != "" || page.HasPrivateKey) {
+		page.CredKind = models.CredKindSSHKey
+	}
+	if page.CredKind == "" {
+		page.CredKind = models.CredKindPassword
 	}
 	page.CredMode = vault.InferCredentialMode(item.Settings, item.CredentialCipherID)
 	return page
@@ -1492,6 +1556,14 @@ func mustJSON(v interface{}) json.RawMessage {
 	return b
 }
 
+func shortKey(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 48 {
+		return s
+	}
+	return s[:40] + "…"
+}
+
 func mergeItemSecrets(oldSettings, nextSettings json.RawMessage) json.RawMessage {
 	var oldM, nextM map[string]interface{}
 	_ = json.Unmarshal(oldSettings, &oldM)
@@ -1502,6 +1574,16 @@ func mergeItemSecrets(oldSettings, nextSettings json.RawMessage) json.RawMessage
 	if _, ok := nextM["password"]; !ok && oldM != nil {
 		if v, ok := oldM["password"]; ok {
 			nextM["password"] = v
+		}
+	}
+	for _, k := range []string{"private_key", "passphrase"} {
+		if _, ok := nextM[k]; ok {
+			continue
+		}
+		if oldM != nil {
+			if v, ok := oldM[k]; ok {
+				nextM[k] = v
+			}
 		}
 	}
 	b, _ := json.Marshal(nextM)
