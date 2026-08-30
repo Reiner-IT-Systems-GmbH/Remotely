@@ -51,3 +51,56 @@ func TestFolderGridDblclick(t *testing.T) {
 		t.Fatal("grid items should expose type as data-kind")
 	}
 }
+
+func TestLoginBusyOverlay(t *testing.T) {
+	html := RenderToString(LoginPage())
+	for _, want := range []string{`id="remotely-busy"`, "busyThenSubmit", "Signing in…", `action="/login"`, "animate-spin"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("login missing %q", want)
+		}
+	}
+}
+
+func TestDatasourcesUnlockBusy(t *testing.T) {
+	html := RenderToString(DatasourcesPage(DatasourcesData{
+		AutoUnlockID: "ds-1",
+		Items:        []models.Datasource{{ID: "ds-1", Name: "RHW", ServerURL: "http://127.0.0.1:8080", Email: "a@b.c"}},
+	}))
+	for _, want := range []string{`id="remotely-busy"`, "busyThenSubmit", "Unlocking… signing in and syncing catalog", `/datasources/ds-1/connect`, "preventDefault"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("datasources missing %q", want)
+		}
+	}
+	if strings.Contains(html, "setTimeout(() => { busy = true") {
+		t.Fatal("unlock spinner must not wait on setTimeout after native submit")
+	}
+}
+
+func TestShellBusyOverlayOutsidePageContent(t *testing.T) {
+	html := RenderToString(Shell(ShellData{Capabilities: models.Capabilities{Desktop: true}}))
+	busyAt := strings.Index(html, `id="remotely-busy"`)
+	pageAt := strings.Index(html, `id="page-content"`)
+	if busyAt < 0 || pageAt < 0 {
+		t.Fatal("shell must include busy overlay and page-content")
+	}
+	if busyAt < pageAt {
+		t.Fatal("busy overlay must sit outside page-content so it is not clipped")
+	}
+	if !strings.Contains(html, "busyThenSubmit") {
+		t.Fatal("shell must intercept unlock/login submits")
+	}
+}
+
+func TestBusyOverlayStartsHidden(t *testing.T) {
+	html := RenderToString(LoginPage())
+	if !strings.Contains(html, `id="remotely-busy" class="hidden `) && !strings.Contains(html, `id="remotely-busy" class="hidden`) {
+		t.Fatal("busy overlay must start with Tailwind hidden, not HTML hidden+flex")
+	}
+	if strings.Contains(html, `id="remotely-busy" hidden class="`) {
+		t.Fatal("HTML hidden loses to Tailwind flex and leaves Working… stuck on screen")
+	}
+	if !strings.Contains(html, `#remotely-busy.hidden{display:none !important}`) && !strings.Contains(html, `#remotely-busy.hidden{display:none !important;}`) {
+		t.Fatal("need !important hide so Tailwind flex cannot unmask the overlay")
+	}
+}
+

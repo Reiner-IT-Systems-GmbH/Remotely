@@ -1,5 +1,6 @@
 /* Remotely dark ops-console overrides */
 [x-cloak] { display: none !important; }
+#remotely-busy.hidden { display: none !important; }
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   letter-spacing: 0.01em;

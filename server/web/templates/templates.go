@@ -363,13 +363,9 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   <link rel="stylesheet" href="/static/app.css"/>
   <style>[x-cloak]{display:none !important}</style>
 </head>
-<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" data-connect="{{if .Connect}}1{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password', busy: false, busyLabel: 'Working…', busyHint: '' }" @remotely-busy.window="busy = !!$event.detail.on; if ($event.detail.label) busyLabel = $event.detail.label; busyHint = $event.detail.hint || ''" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
+<body class="bg-zinc-950 text-zinc-100 h-screen overflow-hidden" data-nav="{{.ActiveNav}}" data-catalog="{{if .CatalogPrivate}}private{{else}}shared{{end}}" data-connect="{{if .Connect}}1{{end}}" x-data="{ paletteOpen: false, createOpen: false, createKind: '', credKind: 'password' }" @keydown.window.ctrl.k.prevent="paletteOpen = true" @open-create.window="createOpen = true; createKind = ''; credKind = 'password'" @keydown.window.escape="$store.catalog && $store.catalog.onEscape()" @keydown.window.delete="$store.catalog && $store.catalog.onDeleteKey($event)" @keydown.window.backspace="$store.catalog && $store.catalog.onDeleteKey($event)">
 {{.OfflineBanner}}
-<script>
-function remotelyBusy(on, label, hint) {
-  window.dispatchEvent(new CustomEvent('remotely-busy', { detail: { on: !!on, label: label || 'Working…', hint: hint || '' } }));
-}
-</script>
+{{template "busy_script"}}
 <script type="application/json" id="catalog-tree-data">{{.TreeJSON}}</script>
 <div class="flex h-full min-h-0">
   <aside class="sidebar w-[17.5rem] bg-zinc-900/95 border-r border-zinc-800/80 flex flex-col h-full min-h-0 shrink-0"
@@ -1099,8 +1095,11 @@ function catalogSidebar(tree) {
 
 {{define "login"}}<!DOCTYPE html>
 <html lang="en" class="dark"><head><meta charset="UTF-8"/><title>Login · Remotely</title>
-<script src="https://cdn.tailwindcss.com"></script></head>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>[x-cloak]{display:none !important}</style></head>
 <body class="bg-zinc-950 text-zinc-100 min-h-screen flex items-center justify-center">
+{{template "busy_script"}}
+{{template "busy_overlay"}}
 <form method="POST" action="/login" class="w-full max-w-sm space-y-4 bg-zinc-900 p-8 rounded-lg border border-zinc-800">
   <h1 class="text-lg font-semibold">Remotely Sign In</h1>
   {{if .Error}}<p class="text-red-400 text-sm">{{.Error}}</p>{{end}}
@@ -1114,34 +1113,94 @@ function catalogSidebar(tree) {
 {{define "datasources"}}<!DOCTYPE html>
 <html lang="en" class="dark"><head><meta charset="UTF-8"/><title>Datasources · Remotely</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script></head>
+<script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+<style>[x-cloak]{display:none !important}</style></head>
 <body class="bg-zinc-950 text-zinc-100 min-h-screen flex items-start justify-center py-12 px-4">
+{{template "busy_script"}}
+{{template "busy_overlay"}}
 <div class="w-full max-w-5xl">{{template "datasources_body" .}}</div>
 </body></html>{{end}}
 
 {{define "busy_overlay"}}
-<div x-show="busy" x-cloak class="fixed inset-0 z-[80] bg-zinc-950/75 backdrop-blur-[2px] flex items-center justify-center p-4">
+<style>#remotely-busy.hidden{display:none !important}</style>
+<div id="remotely-busy" class="hidden fixed inset-0 z-[80] bg-zinc-950/75 backdrop-blur-[2px] items-center justify-center p-4" role="status" aria-live="polite" aria-hidden="true">
   <div class="flex flex-col items-center gap-3 px-6 py-5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl max-w-sm text-center">
     <svg class="animate-spin h-8 w-8 text-emerald-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"/>
       <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"/>
     </svg>
-    <p class="text-sm font-medium text-zinc-100" x-text="busyLabel">Working…</p>
-    <p class="text-xs text-zinc-500" x-show="busyHint" x-text="busyHint"></p>
+    <p class="text-sm font-medium text-zinc-100" id="remotely-busy-label">Working…</p>
+    <p class="text-xs text-zinc-500 hidden" id="remotely-busy-hint"></p>
   </div>
 </div>
 {{end}}
 
-{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}', busy: false, busyLabel: 'Working…', busyHint: '' }"
-  @submit.capture="
-    const act = $event.target.getAttribute('action') || '';
-    const offline = $event.submitter && $event.submitter.getAttribute('name') === 'offline';
-    let label = '';
-    if (act.includes('/connect')) { label = offline ? 'Opening offline catalog…' : 'Unlocking… signing in and syncing catalog'; }
-    else if (act.includes('/sync')) { label = 'Syncing catalog…'; }
-    if (label) { const t = label; setTimeout(() => { busy = true; busyLabel = t; busyHint = 'Please wait — this can take a minute on a large catalog.'; }, 0); }
-  ">
-  {{template "busy_overlay"}}
+{{define "busy_script"}}
+<script>
+function remotelyBusy(on, label, hint) {
+  var el = document.getElementById('remotely-busy');
+  var lab = document.getElementById('remotely-busy-label');
+  var hn = document.getElementById('remotely-busy-hint');
+  if (lab && label) lab.textContent = label;
+  if (hn) {
+    hn.textContent = hint || '';
+    hn.classList.toggle('hidden', !hint);
+  }
+  if (el) {
+    el.classList.toggle('hidden', !on);
+    el.classList.toggle('flex', !!on);
+    el.setAttribute('aria-hidden', on ? 'false' : 'true');
+  }
+}
+function busyThenSubmit(ev, label, hint) {
+  if (!label || !ev || !ev.target) return;
+  ev.preventDefault();
+  remotelyBusy(true, label, hint);
+  var form = ev.target;
+  var btn = ev.submitter;
+  var go = function() {
+    if (btn && btn.name) {
+      var i = document.createElement('input');
+      i.type = 'hidden';
+      i.name = btn.name;
+      i.value = btn.value || '1';
+      form.appendChild(i);
+    }
+    HTMLFormElement.prototype.submit.call(form);
+  };
+  if (window.requestAnimationFrame) requestAnimationFrame(function(){ requestAnimationFrame(go); });
+  else setTimeout(go, 50);
+}
+(function(){
+  if (window.__remotelyBusySubmit) return;
+  window.__remotelyBusySubmit = true;
+  document.addEventListener('submit', function(ev) {
+    var form = ev.target;
+    if (!form || form.nodeName !== 'FORM') return;
+    if (form.getAttribute('hx-post') || form.getAttribute('hx-get')) return;
+    var act = form.getAttribute('action') || '';
+    var offline = ev.submitter && ev.submitter.getAttribute('name') === 'offline';
+    var label = '', hint = '';
+    if (act === '/login') {
+      label = 'Signing in…';
+      hint = 'Checking credentials';
+    } else if (/\/datasources\/[^/]+\/connect/.test(act)) {
+      label = offline ? 'Opening offline catalog…' : 'Unlocking… signing in and syncing catalog';
+      hint = 'Please wait — this can take a minute on a large catalog.';
+    } else if (/\/datasources\/[^/]+\/sync/.test(act)) {
+      label = 'Syncing catalog…';
+      hint = 'Please wait — this can take a minute on a large catalog.';
+    } else if (act.indexOf('bitwarden-sync') !== -1 || act.indexOf('/vault/unlock') !== -1) {
+      label = 'Syncing from Vaultwarden…';
+      hint = 'Please wait — this can take a minute.';
+    }
+    if (label) busyThenSubmit(ev, label, hint);
+  }, true);
+})();
+</script>
+{{end}}
+
+{{define "datasources_body"}}<div class="space-y-5" x-data="{ addOpen: false, editId: '', unlockId: '{{.AutoUnlockID}}' }">
   {{if not .Embedded}}
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
@@ -1522,7 +1581,7 @@ function catalogSidebar(tree) {
       <input name="url" type="url" value="{{.VaultURL}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.SyncEmail}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="password" type="password" placeholder="Vaultwarden master password" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <button :disabled="busy" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
+      <button class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
     </form>
   </div>
   {{end}}
@@ -1713,9 +1772,7 @@ function catalogSidebar(tree) {
 {{else}}{{if not .Unlocked}}<p class="px-4 py-2 text-zinc-500 text-sm">No catalog credential matches. Unlock the vault to also search Private and Shared (local snapshot — no server required).</p>
 {{else}}<p class="px-4 py-2 text-zinc-500 text-sm">No matches in the catalog or in Private/Shared vault.</p>{{end}}{{end}}{{end}}
 
-{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false, busy: false, busyLabel: 'Syncing vault…', busyHint: '' }"
-  @submit.capture="if (($event.target.getAttribute('action') || '').includes('bitwarden-sync')) { setTimeout(() => { busy = true; busyLabel = 'Syncing from Vaultwarden…'; busyHint = 'Please wait — this can take a minute.'; }, 0); }">
-  {{template "busy_overlay"}}
+{{define "vault_page"}}<div class="max-w-2xl space-y-5" x-data="{ bwSync: false }">
   <div class="flex items-start justify-between gap-4">
     <div>
       <p class="text-[11px] uppercase tracking-wider text-zinc-500 mb-1">{{if .Shared}}Organization · shared{{else}}Personal · private{{end}}</p>
@@ -1754,7 +1811,7 @@ function catalogSidebar(tree) {
       <input name="url" type="url" value="{{.URL}}" placeholder="https://vault.example.com" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="email" type="email" value="{{.Email}}" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
       <input name="password" type="password" placeholder="Vaultwarden master password" required class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
-      <button :disabled="busy" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
+      <button class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Sync from Vaultwarden</button>
     </form>
   </div>
   {{end}}
