@@ -53,6 +53,8 @@ func (h *Handlers) renderItemPage(w http.ResponseWriter, r *http.Request, item *
 	page.Error = r.URL.Query().Get("error")
 	page.Notice = r.URL.Query().Get("ok")
 	page.Edit = r.URL.Query().Get("edit") == "1"
+	page.PromptOpen = r.URL.Query().Get("prompt") == "1"
+	page.PromptUser = r.URL.Query().Get("user")
 	page.Audit = h.auditRowsForItem(r.Context(), item)
 	if h.vaultRemote != nil && h.vaultRemote.EnsureUnlocked != nil {
 		h.vaultRemote.EnsureUnlocked(r.Context())

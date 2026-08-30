@@ -418,3 +418,57 @@ func TestOutboxEmptyPayloadRoundTrip(t *testing.T) {
 		t.Fatalf("empty delete payload must marshal: %v", err)
 	}
 }
+
+func TestReplaceDoesNotCascadeWipe(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "replace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if _, err := st.EnsureDevAdmin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(ctx)
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	folders, err := st.ListFolders(ctx, orgs[0].ID)
+	if err != nil || len(folders) == 0 {
+		t.Fatal(err)
+	}
+	root := folders[0]
+	now := time.Now().UTC()
+	child := models.Folder{
+		ID: "child-1", OrgID: orgs[0].ID, ParentID: &root.ID, Name: "Kunden",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateFolder(ctx, &child); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateItem(ctx, &models.Item{
+		ID: "item-1", OrgID: orgs[0].ID, FolderID: child.ID, Name: "DC",
+		Type: models.ItemTypeRDP, Settings: []byte(`{}`), VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	orgs[0].Name = "RHW"
+	if err := st.ReplaceOrganization(ctx, &orgs[0]); err != nil {
+		t.Fatal(err)
+	}
+	root.Name = "Connections"
+	if err := st.ReplaceFolder(ctx, &root); err != nil {
+		t.Fatal(err)
+	}
+
+	gotFolders, err := st.ListFolders(ctx, orgs[0].ID)
+	if err != nil || len(gotFolders) < 2 {
+		t.Fatalf("replace wiped catalog folders=%d err=%v", len(gotFolders), err)
+	}
+	if _, err := st.GetItem(ctx, "item-1"); err != nil {
+		t.Fatalf("replace wiped item: %v", err)
+	}
+}

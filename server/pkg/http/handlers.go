@@ -562,11 +562,33 @@ func (h *Handlers) ConnectItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, _ := h.store.GetItem(r.Context(), itemID)
-	sessionID, err := h.connect(r.Context(), itemID)
+	_ = r.ParseForm()
+	pass := r.FormValue("connect_password")
+	if pass == "" {
+		pass = r.FormValue("password")
+	}
+	ctx := connect.WithPrompt(r.Context(), connect.Prompt{
+		Username: credFormValue(r, "connect_username", "username"),
+		Password: pass,
+	})
+	sessionID, err := h.connect(ctx, itemID)
+	if need := connect.AsNeedCredentials(err); need != nil {
+		if need.ItemID == "" {
+			need.ItemID = itemID
+		}
+		shown := *need
+		shown.Username = ""
+		if hxRequest(r) {
+			writeHXTrigger(w, map[string]interface{}{"needCredentials": shown})
+			return
+		}
+		http.Redirect(w, r, "/items/"+itemID+"?prompt=1", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
-		if r.Header.Get("HX-Request") == "true" {
-			w.Header().Set("HX-Trigger", `{"sessionError":`+mustJSONString(err.Error())+`}`)
-			http.Error(w, err.Error(), 400)
+		if hxRequest(r) {
+			// 2xx so HTMX applies HX-Trigger (it ignores triggers on 4xx).
+			writeHXTrigger(w, map[string]interface{}{"sessionError": err.Error()})
 			return
 		}
 		http.Redirect(w, r, "/items/"+itemID+"?error="+urlQuery(err.Error()), http.StatusSeeOther)
@@ -604,7 +626,7 @@ func (h *Handlers) ConnectItem(w http.ResponseWriter, r *http.Request) {
 		if payload["kind"] == "ssh" {
 			triggers["sshSession"] = payload
 		}
-		if r.Header.Get("HX-Request") == "true" {
+		if hxRequest(r) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("HX-Trigger", string(mustJSON(triggers)))
 			_ = json.NewEncoder(w).Encode(payload)
@@ -617,6 +639,10 @@ func (h *Handlers) ConnectItem(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
+	if hxRequest(r) {
+		writeHXTrigger(w, map[string]interface{}{"connectDone": true})
+		return
+	}
 	http.Redirect(w, r, "/items/"+itemID, http.StatusSeeOther)
 }
 
@@ -625,6 +651,15 @@ func (h *Handlers) sessionInfo(id string) (term.Info, bool) {
 		return term.Info{}, false
 	}
 	return h.sessions.Get(id)
+}
+
+func hxRequest(r *http.Request) bool {
+	return r.Header.Get("HX-Request") == "true"
+}
+
+func writeHXTrigger(w http.ResponseWriter, triggers map[string]interface{}) {
+	w.Header().Set("HX-Trigger", string(mustJSON(triggers)))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func mustJSONString(s string) string {

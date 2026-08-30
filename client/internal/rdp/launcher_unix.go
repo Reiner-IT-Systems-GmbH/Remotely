@@ -25,16 +25,9 @@ func (p *unixLauncher) Connect(ctx context.Context, cred Credentials) error {
 		return err
 	}
 	// Password via stdin only — never /p: or argv.
-	args := []string{
-		fmt.Sprintf("/v:%s:%d", cred.Host, cred.Port),
-		fmt.Sprintf("/u:%s", cred.Username),
-		"/from-stdin:force",
-		"/cert:ignore",
-		"+clipboard",
-	}
-	if cred.Domain != "" {
-		args = append(args, "/d:"+cred.Domain)
-	}
+	// Do not use /from-stdin:force: that prompts on a TTY before connect, which
+	// Wails does not have (ioctl errors) and then NLA fails with an empty password.
+	args := unixClientArgs(cred)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

@@ -172,3 +172,69 @@ func TestApplySyncDeltaSkipsPendingOutbox(t *testing.T) {
 		t.Fatalf("pending outbox item was replaced %+v", raw)
 	}
 }
+
+func TestApplySyncDeltaKeepsLocalImport(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "import-keep.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if _, err := st.EnsureDevAdmin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := st.ListOrganizations(ctx)
+	if err != nil || len(orgs) == 0 {
+		t.Fatal(err)
+	}
+	folders, err := st.ListFolders(ctx, orgs[0].ID)
+	if err != nil || len(folders) == 0 {
+		t.Fatal(err)
+	}
+	root := folders[0]
+	now := time.Now().UTC()
+	imported := models.Folder{
+		ID: "imp-1", OrgID: orgs[0].ID, ParentID: &root.ID, Name: "#10091 AVB",
+		IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+		RowVersion: 1, UpdatedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateFolder(ctx, &imported); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
+		ID: "e-root", ItemID: root.ID, Operation: "folder.upsert",
+		Payload: []byte(`{"id":"` + root.ID + `"}`), CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnqueueItemOutbox(ctx, &models.ItemOutboxEntry{
+		ID: "e-imp", ItemID: imported.ID, Operation: "folder.upsert",
+		Payload: []byte(`{"id":"imp-1"}`), CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	delta := &models.SyncDelta{
+		Organizations: orgs,
+		Folders: []models.Folder{{
+			ID: root.ID, OrgID: orgs[0].ID, Name: "Connections",
+			IconKind: models.IconKindLucide, IconRef: "folder", VPNMode: models.VPNModeInherit,
+			RowVersion: 1, UpdatedAt: now.Add(-time.Hour), CreatedAt: now.Add(-time.Hour),
+		}},
+	}
+	if err := store.ApplySyncDelta(ctx, st, delta); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListFolders(ctx, orgs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, f := range got {
+		if f.ID == "imp-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("import folder gone after sync, folders=%d", len(got))
+	}
+}

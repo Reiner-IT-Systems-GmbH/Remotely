@@ -51,7 +51,7 @@ func (p *winLauncher) Connect(ctx context.Context, cred Credentials) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	content := fmt.Sprintf("full address:s:%s:%d\nusername:s:%s\nprompt for credentials:i:0\n",
+	content := fmt.Sprintf("full address:s:%s:%d\nusername:s:%s\nprompt for credentials:i:0\nscreen mode id:i:2\nsmart sizing:i:1\n",
 		cred.Host, cred.Port, cred.Username)
 	if _, err := tmp.WriteString(content); err != nil {
 		return err

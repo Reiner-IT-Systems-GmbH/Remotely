@@ -248,6 +248,8 @@ type ItemPage struct {
 	Error          string
 	Notice         string
 	Edit           bool
+	PromptOpen     bool
+	PromptUser     string
 	Audit          []AuditRow
 }
 
@@ -456,6 +458,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
         <a href="/settings" class="nav-settings p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80" title="Tools & settings">{{icon "settings"}}</a>
       </div>
     </header>
+    <div id="connect-error" class="hidden mx-5 mt-3 px-3 py-2 text-sm text-red-300 bg-red-950/60 border border-red-900 rounded-lg whitespace-pre-wrap" role="alert"></div>
     <div id="page-content" class="flex-1 p-6 overflow-auto min-h-0">{{.Content}}{{.ConnectNote}}</div>
     {{if .Desktop}}
     <div id="session-dock" class="hidden flex-1 flex flex-col min-h-0 bg-black">
@@ -467,6 +470,7 @@ var baseTemplates = template.Must(template.New("base").Funcs(template.FuncMap{
   </main>
 </div>
 {{template "busy_overlay"}}
+{{template "connect_cred_modal"}}
 <div x-show="createOpen" x-cloak class="fixed inset-0 bg-black/60 flex items-start justify-center pt-20 z-50" @click.self="createOpen=false; createKind=''" @keydown.escape.window="createOpen=false; createKind=''">
   <div class="bg-zinc-900 border border-zinc-700 rounded-xl w-full max-w-md shadow-xl mx-4">
     <div class="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
@@ -731,7 +735,7 @@ function catalogSelectStore() {
       ev.preventDefault();
       var kind = String(row.kind || '').toLowerCase();
       var canConnect = document.body.getAttribute('data-connect') === '1';
-      if (canConnect && (kind === 'ssh' || kind === 'web') && row.id) {
+      if (canConnect && (kind === 'ssh' || kind === 'web' || kind === 'rdp' || kind === 'vpn') && row.id) {
         if (kind === 'web') remotelyBusy(true, 'Opening…', 'Loading the page in the session dock');
         else remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session');
         if (window.htmx) window.htmx.ajax('POST', '/items/' + row.id + '/connect', {swap: 'none'});
@@ -928,17 +932,72 @@ function catalogSidebar(tree) {
 <script>
 (function(){
   function hideBusy(){ if (window.remotelyBusy) remotelyBusy(false); }
-  document.body.addEventListener('sessionOpen', hideBusy);
-  document.body.addEventListener('sshSession', hideBusy);
-  document.body.addEventListener('sessionError', hideBusy);
-  document.body.addEventListener('htmx:afterRequest', function(ev){
-    var path = (ev.detail && ev.detail.pathInfo && (ev.detail.pathInfo.requestPath || ev.detail.pathInfo.path)) || '';
-    var xhr = ev.detail && ev.detail.xhr;
-    var url = (xhr && xhr.responseURL) || path || '';
-    if (String(url).indexOf('/connect') !== -1) hideBusy();
+  function setConnectError(msg){
+    var el = document.getElementById('connect-error');
+    if (!el) return;
+    if (!msg) { el.classList.add('hidden'); el.textContent=''; return; }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+  function showConnectError(msg){ hideBusy(); setConnectError(msg); }
+  window.setConnectError = setConnectError;
+  function credPayload(ev){
+    var d = ev && ev.detail;
+    if (!d) return {};
+    if (d.itemId || d.host || d.username) return d;
+    if (d.value && typeof d.value === 'object') return d.value;
+    return d;
+  }
+  function openCredPrompt(info){
+    hideBusy();
+    setConnectError('');
+    info = info || {};
+    var modal = document.getElementById('connect-cred-modal');
+    var form = document.getElementById('connect-cred-form');
+    var host = document.getElementById('connect-cred-host');
+    var user = document.getElementById('connect-cred-user');
+    var pass = document.getElementById('connect-cred-pass');
+    if (!modal || !form) return;
+    var id = info.itemId || info.itemID || '';
+    form.setAttribute('hx-post', '/items/' + id + '/connect');
+    form.setAttribute('action', '/items/' + id + '/connect');
+    if (window.htmx) window.htmx.process(form);
+    host.textContent = info.host ? ('Host: ' + info.host) : '';
+    user.value = '';
+    pass.value = '';
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    setTimeout(function(){ user.focus(); }, 30);
+  }
+  function closeCredPrompt(){
+    var modal = document.getElementById('connect-cred-modal');
+    if (modal) { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+    var user = document.getElementById('connect-cred-user');
+    var pass = document.getElementById('connect-cred-pass');
+    if (user) user.value = '';
+    if (pass) pass.value = '';
+  }
+  window.openCredPrompt = openCredPrompt;
+  window.closeCredPrompt = closeCredPrompt;
+  document.body.addEventListener('sessionOpen', function(){ hideBusy(); setConnectError(''); closeCredPrompt(); });
+  document.body.addEventListener('sshSession', function(){ hideBusy(); setConnectError(''); closeCredPrompt(); });
+  document.body.addEventListener('connectDone', function(){ hideBusy(); closeCredPrompt(); });
+  document.body.addEventListener('needCredentials', function(ev){ openCredPrompt(credPayload(ev)); });
+  document.body.addEventListener('sessionError', function(ev){
+    var d = ev.detail;
+    closeCredPrompt();
+    showConnectError(typeof d === 'string' ? d : (d && (d.value || d.message)) || 'connect failed');
   });
-  document.body.addEventListener('htmx:sendError', hideBusy);
-  document.body.addEventListener('htmx:responseError', hideBusy);
+  ['htmx:afterRequest','htmx:sendError','htmx:responseError','htmx:timeout','htmx:abort'].forEach(function(name){
+    document.body.addEventListener(name, hideBusy);
+  });
+  document.addEventListener('keydown', function(ev){
+    if (ev.key === 'Escape') closeCredPrompt();
+  });
+  var boot = document.getElementById('connect-cred-boot');
+  if (boot && boot.getAttribute('data-open') === '1') {
+    openCredPrompt({itemId: boot.getAttribute('data-item'), host: boot.getAttribute('data-host'), kind: boot.getAttribute('data-kind')});
+  }
 })();
 </script>
 <script>
@@ -1082,7 +1141,8 @@ function catalogSidebar(tree) {
   document.body.addEventListener('sessionOpen', onSessionEvent);
   document.body.addEventListener('sshSession', onSessionEvent);
   document.body.addEventListener('sessionError', function(ev){
-    showDock(true); showError(typeof ev.detail === 'string' ? ev.detail : (ev.detail && ev.detail.value) || 'connect failed');
+    var msg = typeof ev.detail === 'string' ? ev.detail : (ev.detail && ev.detail.value) || 'connect failed';
+    if (Object.keys(tabs).length) { showDock(true); showError(msg); }
   });
   window.addEventListener('resize', function(){ if (tabs[active]) fit(tabs[active]); });
   var params = new URLSearchParams(location.search);
@@ -1121,9 +1181,35 @@ function catalogSidebar(tree) {
 <div class="w-full max-w-5xl">{{template "datasources_body" .}}</div>
 </body></html>{{end}}
 
+{{define "connect_cred_modal"}}
+<style>#connect-cred-modal.hidden{display:none !important}</style>
+<div id="connect-cred-modal" class="hidden fixed inset-0 z-[90] bg-black/60 items-start justify-center pt-24 p-4" onclick="if(event.target===this)closeCredPrompt()">
+  <form id="connect-cred-form" method="POST" action="/items/connect" hx-post="/items/connect" hx-swap="none" hx-on::after-request="remotelyBusy(false)"
+    class="bg-zinc-900 border border-zinc-700 rounded-xl w-full max-w-sm shadow-xl p-4 space-y-3"
+    @submit="remotelyBusy(true, 'Connecting…', 'Signing in')">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h2 class="text-sm font-medium text-zinc-100">Sign in</h2>
+        <p class="text-xs text-zinc-500 mt-1" id="connect-cred-host"></p>
+      </div>
+      <button type="button" class="text-xs text-zinc-500 hover:text-zinc-200" onclick="closeCredPrompt()">Close</button>
+    </div>
+    <p class="text-xs text-zinc-500">Enter the username and password for this host.</p>
+    <input name="connect_username" id="connect-cred-user" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Username" required
+      class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+    <input name="connect_password" id="connect-cred-pass" type="password" autocomplete="off" placeholder="Password" required
+      class="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-lg text-sm"/>
+    <div class="flex justify-end gap-2 pt-1">
+      <button type="button" class="text-xs px-3 py-1.5 rounded-md text-zinc-400 hover:text-zinc-100" onclick="closeCredPrompt()">Cancel</button>
+      <button class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button>
+    </div>
+  </form>
+</div>
+{{end}}
+
 {{define "busy_overlay"}}
 <style>#remotely-busy.hidden{display:none !important}</style>
-<div id="remotely-busy" class="hidden fixed inset-0 z-[80] bg-zinc-950/75 backdrop-blur-[2px] items-center justify-center p-4" role="status" aria-live="polite" aria-hidden="true">
+<div id="remotely-busy" class="hidden fixed inset-0 z-[80] bg-zinc-950/75 backdrop-blur-[2px] items-center justify-center p-4" role="status" aria-live="polite" aria-hidden="true" onclick="if(event.target===this)remotelyBusy(false)">
   <div class="flex flex-col items-center gap-3 px-6 py-5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl max-w-sm text-center">
     <svg class="animate-spin h-8 w-8 text-emerald-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"/>
@@ -1131,6 +1217,7 @@ function catalogSidebar(tree) {
     </svg>
     <p class="text-sm font-medium text-zinc-100" id="remotely-busy-label">Working…</p>
     <p class="text-xs text-zinc-500 hidden" id="remotely-busy-hint"></p>
+    <button type="button" class="text-xs text-zinc-400 hover:text-zinc-100 underline underline-offset-2" onclick="remotelyBusy(false)">Dismiss</button>
   </div>
 </div>
 {{end}}
@@ -1141,6 +1228,7 @@ function remotelyBusy(on, label, hint) {
   var el = document.getElementById('remotely-busy');
   var lab = document.getElementById('remotely-busy-label');
   var hn = document.getElementById('remotely-busy-hint');
+  if (on && window.setConnectError) setConnectError('');
   if (lab && label) lab.textContent = label;
   if (hn) {
     hn.textContent = hint || '';
@@ -1558,7 +1646,7 @@ function busyThenSubmit(ev, label, hint) {
       {{if eqType .Item.Type "sync"}}
       <button type="button" @click="runSync = !runSync" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Run sync</button>
       {{else if and .Caps.Connect (ne (printf "%s" .Item.Type) "credential")}}
-      <form method="POST" action="/items/{{.Item.ID}}/connect" hx-post="/items/{{.Item.ID}}/connect" hx-swap="none" @submit="remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session')"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
+      <form method="POST" action="/items/{{.Item.ID}}/connect" hx-post="/items/{{.Item.ID}}/connect" hx-swap="none" hx-on::after-request="remotelyBusy(false)" @submit="remotelyBusy(true, 'Connecting…', 'Resolving credentials and opening the session')"><button class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-medium">Connect</button></form>
       {{if .Caps.ActiveVPN}}<form method="POST" action="/vpn/disconnect"><input type="hidden" name="return" value="{{.RoutePrefix}}/items/{{.Item.ID}}"/><button class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700">Disconnect VPN</button></form>{{end}}
       {{else if not .Caps.Connect}}<a href="{{.DeepLink}}" class="inline-block px-4 py-2 bg-zinc-800 rounded-lg border border-zinc-600 text-sm">Open in Desktop App</a>{{end}}
       <button type="button" @click="edit = !edit" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-sm border border-zinc-700" x-text="edit ? 'Close edit' : 'Edit'"></button>
@@ -1737,6 +1825,7 @@ function busyThenSubmit(ev, label, hint) {
     <p class="px-4 py-6 text-sm text-zinc-500">No audit events for this entry yet.</p>
     {{end}}
   </div>
+  {{if .PromptOpen}}<div id="connect-cred-boot" class="hidden" data-open="1" data-item="{{.Item.ID}}" data-host="{{.Host}}" data-kind="{{.Item.Type}}"></div>{{end}}
 </div>{{end}}
 
 {{define "audit"}}<div class="space-y-4">

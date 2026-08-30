@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -196,9 +197,10 @@ func (s *Store) CreateOrganization(ctx context.Context, org *models.Organization
 }
 
 func (s *Store) ReplaceOrganization(ctx context.Context, org *models.Organization) error {
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` organizations (id,name,slug,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?)`,
+	return s.execUpsert(ctx, "organizations",
+		[]string{"id", "name", "slug", "row_version", "updated_at", "created_at"},
+		"id", []string{"name", "slug", "row_version", "updated_at"},
 		org.ID, org.Name, org.Slug, org.RowVersion, org.UpdatedAt, org.CreatedAt)
-	return err
 }
 
 func (s *Store) ListGroups(ctx context.Context, orgID string) ([]models.Group, error) {
@@ -225,9 +227,10 @@ func (s *Store) CreateGroup(ctx context.Context, g *models.Group) error {
 }
 
 func (s *Store) ReplaceGroup(ctx context.Context, g *models.Group) error {
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` groups (id,org_id,name,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?)`,
+	return s.execUpsert(ctx, "groups",
+		[]string{"id", "org_id", "name", "row_version", "updated_at", "created_at"},
+		"id", []string{"org_id", "name", "row_version", "updated_at"},
 		g.ID, g.OrgID, g.Name, g.RowVersion, g.UpdatedAt, g.CreatedAt)
-	return err
 }
 
 func (s *Store) upsertACL(ctx context.Context, acl models.FolderACL) error {
@@ -367,9 +370,10 @@ func (s *Store) ReplaceFolder(ctx context.Context, f *models.Folder) error {
 	if f.VPNMode == "" {
 		f.VPNMode = models.VPNModeInherit
 	}
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` folders (id,org_id,owner_user_id,parent_id,name,icon_kind,icon_ref,vpn_mode,vpn_item_id,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+	return s.execUpsert(ctx, "folders",
+		[]string{"id", "org_id", "owner_user_id", "parent_id", "name", "icon_kind", "icon_ref", "vpn_mode", "vpn_item_id", "row_version", "updated_at", "created_at"},
+		"id", []string{"org_id", "owner_user_id", "parent_id", "name", "icon_kind", "icon_ref", "vpn_mode", "vpn_item_id", "row_version", "updated_at"},
 		f.ID, f.OrgID, f.OwnerUserID, f.ParentID, f.Name, f.IconKind, f.IconRef, f.VPNMode, f.VPNItemID, f.RowVersion, f.UpdatedAt, f.CreatedAt)
-	return err
 }
 
 func (s *Store) DeleteFolder(ctx context.Context, id string) error {
@@ -613,9 +617,10 @@ func (s *Store) ReplaceItem(ctx context.Context, item *models.Item) error {
 	if len(settings) == 0 {
 		settings = json.RawMessage(`{}`)
 	}
-	_, err := s.db.ExecContext(ctx, s.replacePrefix()+` items (id,org_id,owner_user_id,folder_id,name,type,settings,credential_cipher_id,vpn_item_id,config_cipher_id,vpn_mode,row_version,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	return s.execUpsert(ctx, "items",
+		[]string{"id", "org_id", "owner_user_id", "folder_id", "name", "type", "settings", "credential_cipher_id", "vpn_item_id", "config_cipher_id", "vpn_mode", "row_version", "updated_at", "created_at"},
+		"id", []string{"org_id", "owner_user_id", "folder_id", "name", "type", "settings", "credential_cipher_id", "vpn_item_id", "config_cipher_id", "vpn_mode", "row_version", "updated_at"},
 		item.ID, item.OrgID, item.OwnerUserID, item.FolderID, item.Name, item.Type, string(settings), item.CredentialCipherID, item.VPNItemID, item.ConfigCipherID, item.VPNMode, item.RowVersion, item.UpdatedAt, item.CreatedAt)
-	return err
 }
 
 func (s *Store) DeleteItem(ctx context.Context, id string) error {
@@ -717,6 +722,9 @@ func (s *Store) FlushItemOutbox(ctx context.Context, entries []models.ItemOutbox
 		if err := json.Unmarshal(e.Payload, &folder); err != nil {
 			return err
 		}
+		if id := s.existingOrgID(ctx, folder.OrgID); id != "" {
+			folder.OrgID = id
+		}
 		folders = append(folders, folder)
 		byID[folder.ID] = e
 	}
@@ -776,6 +784,9 @@ func (s *Store) flushOutboxEntry(ctx context.Context, e models.ItemOutboxEntry, 
 		var item models.Item
 		if err := json.Unmarshal(e.Payload, &item); err != nil {
 			return err
+		}
+		if id := s.existingOrgID(ctx, item.OrgID); id != "" {
+			item.OrgID = id
 		}
 		if err := s.fixItemFolder(ctx, &item, known); err != nil {
 			return err
@@ -894,4 +905,62 @@ func (s *Store) replacePrefix() string {
 		return "REPLACE INTO"
 	}
 	return "INSERT OR REPLACE INTO"
+}
+
+// execUpsert writes a row without DELETE+INSERT. SQLite INSERT OR REPLACE and
+// MySQL REPLACE fire ON DELETE CASCADE and wipe child folders/items — that
+// emptied the desktop sidebar after an import+sync.
+func (s *Store) execUpsert(ctx context.Context, table string, cols []string, conflict string, updateCols []string, args ...any) error {
+	var b strings.Builder
+	b.WriteString("INSERT INTO ")
+	b.WriteString(table)
+	b.WriteString(" (")
+	b.WriteString(strings.Join(cols, ","))
+	b.WriteString(") VALUES (")
+	for i := range cols {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('?')
+	}
+	b.WriteString(") ")
+	if s.dialect == "mysql" {
+		b.WriteString("ON DUPLICATE KEY UPDATE ")
+		for i, c := range updateCols {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(c)
+			b.WriteString("=VALUES(")
+			b.WriteString(c)
+			b.WriteByte(')')
+		}
+	} else {
+		b.WriteString("ON CONFLICT(")
+		b.WriteString(conflict)
+		b.WriteString(") DO UPDATE SET ")
+		for i, c := range updateCols {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(c)
+			b.WriteString("=excluded.")
+			b.WriteString(c)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, b.String(), args...)
+	return err
+}
+
+func (s *Store) existingOrgID(ctx context.Context, want string) string {
+	if want != "" {
+		if _, err := s.GetOrganization(ctx, want); err == nil {
+			return want
+		}
+	}
+	orgs, err := s.ListOrganizations(ctx)
+	if err != nil || len(orgs) == 0 {
+		return want
+	}
+	return orgs[0].ID
 }

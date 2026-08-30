@@ -91,6 +91,54 @@ func TestShellBusyOverlayOutsidePageContent(t *testing.T) {
 	}
 }
 
+func TestShellConnectHidesBusyOnAnyHtmxResult(t *testing.T) {
+	html := RenderToString(Shell(ShellData{Capabilities: models.Capabilities{Desktop: true, Connect: true}}))
+	for _, want := range []string{
+		`id="connect-error"`,
+		`id="connect-cred-modal"`,
+		"needCredentials",
+		"openCredPrompt",
+		`user.value = ''`,
+		"connect_username",
+		"connectDone",
+		"htmx:afterRequest",
+		"showConnectError",
+		"Dismiss",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("shell missing %q", want)
+		}
+	}
+	if strings.Contains(html, `indexOf('/connect')`) {
+		t.Fatal("busy overlay must hide after any HTMX result, not only when the final URL still contains /connect")
+	}
+}
+
+func TestItemConnectFormDismissesBusy(t *testing.T) {
+	html := RenderToString(ItemDetail(ItemPage{
+		Item: &models.Item{ID: "it1", Name: "DC", Type: models.ItemTypeRDP},
+		Caps: models.Capabilities{Connect: true},
+	}))
+	if !strings.Contains(html, `hx-on::after-request="remotelyBusy(false)"`) {
+		t.Fatal("Connect form must drop the overlay when the HTMX request finishes")
+	}
+}
+
+func TestItemPromptBoot(t *testing.T) {
+	html := RenderToString(ItemDetail(ItemPage{
+		Item:       &models.Item{ID: "it1", Name: "DC", Type: models.ItemTypeRDP},
+		Host:       "10.0.0.1",
+		PromptOpen: true,
+		Caps:       models.Capabilities{Connect: true},
+	}))
+	if !strings.Contains(html, `id="connect-cred-boot"`) || !strings.Contains(html, `data-open="1"`) {
+		t.Fatal("prompt=1 must boot the sign-in dialog")
+	}
+	if strings.Contains(html, `data-user=`) {
+		t.Fatal("sign-in dialog must not prefill a username")
+	}
+}
+
 func TestBusyOverlayStartsHidden(t *testing.T) {
 	html := RenderToString(LoginPage())
 	if !strings.Contains(html, `id="remotely-busy" class="hidden `) && !strings.Contains(html, `id="remotely-busy" class="hidden`) {

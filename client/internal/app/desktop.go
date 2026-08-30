@@ -807,7 +807,7 @@ func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, er
 	sessionID := ""
 	switch item.Type {
 	case models.ItemTypeSSH:
-		sessionID, sessErr = d.openEmbeddedSSH(item)
+		sessionID, sessErr = d.openEmbeddedSSH(ctx, item)
 	case models.ItemTypeWeb:
 		sessionID, sessErr = d.openEmbeddedWeb(item)
 	default:
@@ -815,29 +815,38 @@ func (d *DesktopApp) ConnectItem(ctx context.Context, itemID string) (string, er
 		_ = json.Unmarshal(item.Settings, &settings)
 		user, pass, rerr := d.resolveVaultLogin(item)
 		if rerr != nil {
-			sessErr = rerr
-			break
+			log.Printf("credentials: %v", rerr)
 		}
-		if user != "" {
-			settings.Username = user
+		if user == "" {
+			user = settings.Username
+		}
+		if pass == "" {
+			pass = settings.Password
+		}
+		prompt := connect.PromptFrom(ctx)
+		user, pass = connect.MergeLogin(user, pass, prompt.Username, prompt.Password)
+		if connect.PasswordLoginMissing(user, pass) {
+			sessErr = &connect.NeedCredentialsError{ItemID: item.ID, Kind: "rdp", Host: settings.Host}
+			break
 		}
 		if err := vpn.HealthCheck(settings.Host, settings.Port, 5*time.Second); err != nil {
 			log.Printf("health check warning: %v", err)
 		}
-		sessErr = rdp.Connect(ctx, rdp.Credentials{Host: settings.Host, Port: settings.Port, Username: settings.Username, Password: pass})
+		sessErr = rdp.Connect(ctx, rdp.Credentials{Host: settings.Host, Port: settings.Port, Username: user, Password: pass})
 	}
-	if sessErr != nil && vpnStarted {
+	if sessErr != nil && vpnStarted && connect.AsNeedCredentials(sessErr) == nil {
 		_ = vpn.Disconnect(context.Background())
 	}
 	return sessionID, sessErr
 }
 
-func (d *DesktopApp) openEmbeddedSSH(item *models.Item) (string, error) {
+func (d *DesktopApp) openEmbeddedSSH(ctx context.Context, item *models.Item) (string, error) {
 	var settings models.SSHSettings
 	_ = json.Unmarshal(item.Settings, &settings)
 	sec, err := d.resolveSecret(item)
 	if err != nil {
-		return "", err
+		log.Printf("credentials: %v", err)
+		sec = vault.Secret{}
 	}
 	if sec.Username != "" {
 		settings.Username = sec.Username
@@ -845,19 +854,21 @@ func (d *DesktopApp) openEmbeddedSSH(item *models.Item) (string, error) {
 	if settings.Host == "" {
 		return "", fmt.Errorf("SSH host is empty")
 	}
-	if settings.Username == "" {
-		return "", fmt.Errorf("no SSH username - link a vault login, search a credential entry, or set static credentials")
-	}
 	if d.termHub == nil {
 		return "", fmt.Errorf("embedded SSH is not available")
 	}
+	prompt := connect.PromptFrom(ctx)
 	pass := sec.Password
 	if pass == "" {
 		pass = settings.Password
 	}
+	settings.Username, pass = connect.MergeLogin(settings.Username, pass, prompt.Username, prompt.Password)
 	key := sec.PrivateKey
 	if key == "" {
 		key = settings.PrivateKey
+	}
+	if settings.Username == "" || (pass == "" && strings.TrimSpace(key) == "") {
+		return "", &connect.NeedCredentialsError{ItemID: item.ID, Kind: "ssh", Host: settings.Host}
 	}
 	phrase := sec.Passphrase
 	if phrase == "" {
