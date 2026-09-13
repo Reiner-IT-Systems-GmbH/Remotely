@@ -63,6 +63,9 @@ func (s *Store) Migrate(ctx context.Context) error                  { return s.i
 func (s *Store) EnsureDevAdmin(ctx context.Context) (*models.User, error) {
 	return s.inner.EnsureDevAdmin(ctx)
 }
+func (s *Store) EnsureAdmin(ctx context.Context, email, password, displayName string) (*models.User, error) {
+	return s.inner.EnsureAdmin(ctx, email, password, displayName)
+}
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
 	return s.inner.GetUserByEmail(ctx, email)
 }

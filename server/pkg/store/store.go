@@ -18,6 +18,7 @@ type Store interface {
 	UpsertUser(ctx context.Context, u *models.User) error
 	UpdateUserTOTP(ctx context.Context, userID, secret string, enabled bool) error
 	EnsureDevAdmin(ctx context.Context) (*models.User, error)
+	EnsureAdmin(ctx context.Context, email, password, displayName string) (*models.User, error)
 
 	// Organizations
 	ListOrganizations(ctx context.Context) ([]models.Organization, error)

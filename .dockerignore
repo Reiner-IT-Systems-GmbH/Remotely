@@ -1,0 +1,10 @@
+.git
+.cursor
+.go
+client
+data
+docs
+**/*.db
+**/bin
+server/remotely-server
+*.md

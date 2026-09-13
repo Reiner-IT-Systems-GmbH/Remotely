@@ -58,6 +58,9 @@ func (s *Swap) UpdateUserTOTP(ctx context.Context, userID, secret string, enable
 func (s *Swap) EnsureDevAdmin(ctx context.Context) (*models.User, error) {
 	return s.current().EnsureDevAdmin(ctx)
 }
+func (s *Swap) EnsureAdmin(ctx context.Context, email, password, displayName string) (*models.User, error) {
+	return s.current().EnsureAdmin(ctx, email, password, displayName)
+}
 
 func (s *Swap) ListOrganizations(ctx context.Context) ([]models.Organization, error) {
 	return s.current().ListOrganizations(ctx)

@@ -4,3 +4,5 @@ data/
 *.db-journal
 bin/
 .go/
+server/deploy/ansible/inventory.yml
+server/deploy/ansible/*.retry

@@ -1,0 +1,170 @@
+---
+- name: Install Remotely server as Docker container
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    remotely_src_root: "{{ playbook_dir }}/../../.."
+
+  pre_tasks:
+    - name: Require a production JWT secret
+      ansible.builtin.assert:
+        that:
+          - remotely_jwt_secret is defined
+          - remotely_jwt_secret | length >= 16
+        fail_msg: >-
+          Set remotely_jwt_secret (min 16 characters), e.g.
+          ansible-playbook -i inventory.yml playbook.yml
+          -e remotely_jwt_secret="$(openssl rand -hex 32)"
+
+    - name: Require an initial admin user
+      ansible.builtin.assert:
+        that:
+          - remotely_admin_email is defined
+          - remotely_admin_email is search('@')
+          - remotely_admin_password is defined
+          - remotely_admin_password | length >= 8
+          - remotely_admin_password != "admin"
+        fail_msg: >-
+          Set remotely_admin_email and remotely_admin_password (min 8 characters,
+          not "admin") in inventory.yml. The user is created only on an empty
+          database; later playbook runs do not change the password.
+
+    - name: Only Debian-family packages are predefined
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family == "Debian"
+        fail_msg: >-
+          Override remotely_docker_packages / remotely_compose_package for
+          this OS, or install Docker and the Compose v2 plugin yourself
+          before re-running.
+
+  tasks:
+    - name: Install rsync
+      ansible.builtin.apt:
+        name: rsync
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Check whether Docker is already installed
+      ansible.builtin.command:
+        cmd: docker info
+      register: remotely_docker
+      changed_when: false
+      failed_when: false
+
+    - name: Check whether Docker Compose v2 is already installed
+      ansible.builtin.command:
+        cmd: docker compose version
+      register: remotely_compose
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker engine
+      ansible.builtin.apt:
+        name: "{{ remotely_docker_packages }}"
+        state: present
+      when: remotely_docker.rc != 0
+
+    - name: Install Docker Compose v2 plugin
+      ansible.builtin.apt:
+        name: "{{ remotely_compose_package }}"
+        state: present
+      when: remotely_compose.rc != 0
+
+    - name: Start Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Verify Docker Compose v2
+      ansible.builtin.command:
+        cmd: docker compose version
+      changed_when: false
+
+    - name: Create deploy and build directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ remotely_dir }}"
+        - "{{ remotely_dir }}/src"
+
+    - name: Create relative data directory
+      ansible.builtin.file:
+        path: "{{ remotely_dir }}/data"
+        state: directory
+        owner: "1000"
+        group: "1000"
+        mode: "0750"
+
+    - name: Synchronize server sources for image rebuilds
+      ansible.posix.synchronize:
+        src: "{{ remotely_src_root }}/server/"
+        dest: "{{ remotely_dir }}/src/server/"
+        archive: true
+        delete: true
+        compress: true
+        rsync_path: sudo rsync
+        rsync_opts:
+          - "--exclude=bin"
+          - "--exclude=*.db"
+          - "--exclude=remotely-server"
+      register: remotely_src
+
+    - name: Install Compose file
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ remotely_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+      register: remotely_compose
+
+    - name: Install environment file
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ remotely_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0640"
+      register: remotely_env
+      no_log: true
+
+    - name: Build and start container (rebuild when sources or config change)
+      community.docker.docker_compose_v2:
+        project_src: "{{ remotely_dir }}"
+        files:
+          - compose.yaml
+        state: present
+        remove_orphans: true
+        wait: true
+        pull: never
+        recreate: auto
+        build: "{{ 'always' if (remotely_src.changed or remotely_compose.changed or remotely_env.changed) else 'policy' }}"
+      register: remotely_compose_up
+
+    - name: Check health endpoint through the published port
+      ansible.builtin.uri:
+        url: "http://{{ remotely_bind }}:{{ remotely_port }}/healthz"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: remotely_health
+      retries: 10
+      delay: 2
+      until: remotely_health.status | default(0) == 200
+
+    - name: Deployment summary
+      ansible.builtin.debug:
+        msg: >-
+          remotely-server is listening on {{ remotely_bind }}:{{ remotely_port }}.
+          Point your TLS terminator at that address. SQLite is in
+          {{ remotely_dir }}/data (compose volume ./data). Re-run this playbook
+          after pulling changes; the image rebuilds when server sources change.

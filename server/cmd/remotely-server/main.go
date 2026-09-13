@@ -38,7 +38,11 @@ func main() {
 	}
 	defer st.Close()
 
-	if _, err := st.EnsureDevAdmin(ctx); err != nil {
+	if _, err := st.EnsureAdmin(ctx,
+		getenv("INITIAL_ADMIN_EMAIL", "admin@localhost"),
+		getenv("INITIAL_ADMIN_PASSWORD", "admin"),
+		getenv("INITIAL_ADMIN_NAME", "Admin"),
+	); err != nil {
 		log.Fatalf("bootstrap: %v", err)
 	}
 

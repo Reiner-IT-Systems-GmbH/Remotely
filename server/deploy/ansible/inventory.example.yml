@@ -1,0 +1,16 @@
+---
+# Copy to inventory.yml and adjust.
+# TLS is terminated in front of this host (or on 127.0.0.1).
+all:
+  hosts:
+    remotely:
+      ansible_host: 192.0.2.10
+      ansible_user: root
+      # Directory on the target for compose.yaml, .env, build context, and ./data
+      remotely_dir: /opt/remotely
+      remotely_admin_email: admin@example.com
+      remotely_admin_password: "change-me-at-least-8-chars"
+      remotely_admin_name: Admin
+      # remotely_bind: "127.0.0.1"
+      # remotely_port: 8080
+      # remotely_jwt_secret: "use ansible-vault or -e"

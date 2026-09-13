@@ -1,0 +1,29 @@
+# HTTP only — TLS is terminated in front of this container.
+name: remotely
+
+services:
+  remotely-server:
+    image: remotely-server:local
+    container_name: remotely-server
+    pull_policy: never
+    build:
+      context: ./src
+      dockerfile: server/deploy/Dockerfile
+      pull: true
+    restart: unless-stopped
+    ports:
+      - "{{ remotely_bind }}:{{ remotely_port }}:8080"
+    env_file:
+      - .env
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATABASE_DRIVER: sqlite
+      SQLITE_PATH: ./data/remotely.db
+      TRUST_PROXY: "{{ 'true' if remotely_trust_proxy else 'false' }}"
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -71,15 +71,30 @@ func (s *Store) Close() error                      { return s.db.Close() }
 func (s *Store) Migrate(ctx context.Context) error { return nil }
 
 func (s *Store) EnsureDevAdmin(ctx context.Context) (*models.User, error) {
-	u, err := s.GetUserByEmail(ctx, "admin@localhost")
+	return s.EnsureAdmin(ctx, "admin@localhost", "admin", "Admin")
+}
+
+func (s *Store) EnsureAdmin(ctx context.Context, email, password, displayName string) (*models.User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	displayName = strings.TrimSpace(displayName)
+	if email == "" || password == "" {
+		return nil, errors.New("bootstrap admin email and password are required")
+	}
+	if displayName == "" {
+		displayName = "Admin"
+	}
+	u, err := s.GetUserByEmail(ctx, email)
 	if err == nil {
 		return u, nil
 	}
-	hash, _ := auth.NewService(s).HashPassword("admin")
+	hash, err := auth.NewService(s).HashPassword(password)
+	if err != nil {
+		return nil, fmt.Errorf("hash password: %w", err)
+	}
 	user := &models.User{
 		ID:           uuid.NewString(),
-		Email:        "admin@localhost",
-		DisplayName:  "Admin",
+		Email:        email,
+		DisplayName:  displayName,
 		PasswordHash: hash,
 		IsAdmin:      true,
 		RowVersion:   1,

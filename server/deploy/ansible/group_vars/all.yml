@@ -1,0 +1,30 @@
+---
+# Fallback if inventory does not set remotely_dir (compose.yaml + ./data).
+remotely_dir: /opt/remotely
+
+# HTTP only. Put your TLS terminator in front and proxy here.
+remotely_bind: "127.0.0.1"
+remotely_port: 8080
+
+remotely_trust_proxy: true
+
+# Required. Pass via --extra-vars, host_vars, or ansible-vault:
+#   ansible-playbook -e remotely_jwt_secret="$(openssl rand -hex 32)" ...
+# remotely_jwt_secret: ""
+
+# Initial admin (created only if that email is not in the database yet).
+# remotely_admin_email: admin@example.com
+# remotely_admin_password: ""
+remotely_admin_name: Admin
+
+# Optional Vaultwarden base URL (encrypted snapshots only; unlock stays on the desktop).
+remotely_vaultwarden_url: ""
+
+# Only installed when `docker info` fails. Hosts that already have Docker CE
+# (docker.com) are left alone — docker.io would try to replace them.
+remotely_docker_packages:
+  - docker.io
+
+# Ubuntu 24.04 / Debian Trixie+. Override if your distro uses another name.
+# Only installed when `docker compose version` fails.
+remotely_compose_package: docker-compose-v2

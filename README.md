@@ -56,6 +56,9 @@ Environment:
 | `SQLITE_PATH` | `./data/remotely.db` | SQLite file path |
 | `JWT_SECRET` | dev insecure | JWT signing secret |
 | `TRUST_PROXY` | `false` | Trust X-Forwarded-* headers |
+| `INITIAL_ADMIN_EMAIL` | `admin@localhost` | Bootstrap admin email (created if missing) |
+| `INITIAL_ADMIN_PASSWORD` | `admin` | Bootstrap admin password (not updated later) |
+| `INITIAL_ADMIN_NAME` | `Admin` | Bootstrap admin display name |
 
 ## Docker (production-style)
 
@@ -67,6 +70,21 @@ docker compose --profile mysql up --build
 Caddy terminates TLS on 443/80 and proxies to internal `remotely-server:8080`.
 
 Optional profiles: `vaultwarden` for a local Vaultwarden instance.
+
+## Ansible (behind your TLS terminator)
+
+Installs `remotely-server` as a Docker container with SQLite in `./data` (relative to `remotely_dir` in the inventory, default `/opt/remotely`). HTTP only — put your reverse proxy in front (`TRUST_PROXY=true`, default bind `127.0.0.1:8080`). Re-running the playbook rebuilds the image when server sources change.
+
+```bash
+cd server/deploy/ansible
+ansible-galaxy collection install -r requirements.yml
+cp inventory.example.yml inventory.yml
+# edit ansible_host, remotely_dir, remotely_admin_email / password
+ansible-playbook -i inventory.yml playbook.yml \
+  -e remotely_jwt_secret="$(openssl rand -hex 32)"
+```
+
+Override `remotely_bind` / `remotely_port` if the proxy is not on the same host.
 
 ## Desktop client
 

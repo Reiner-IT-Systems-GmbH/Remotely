@@ -12,6 +12,36 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func TestEnsureAdminCustom(t *testing.T) {
+	dir := t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	user, err := st.EnsureAdmin(context.Background(), "ops@example.com", "s3cret-pass", "Ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.Email != "ops@example.com" || user.DisplayName != "Ops" || !user.IsAdmin {
+		t.Fatalf("unexpected user %+v", user)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("s3cret-pass")); err != nil {
+		t.Fatal("password hash mismatch")
+	}
+	again, err := st.EnsureAdmin(context.Background(), "ops@example.com", "other-pass", "Nope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != user.ID {
+		t.Fatal("expected existing user, not a second admin")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(again.PasswordHash), []byte("s3cret-pass")); err != nil {
+		t.Fatal("bootstrap must not reset an existing password")
+	}
+}
+
 func TestEnsureDevAdmin(t *testing.T) {
 	dir := t.TempDir()
 	st, err := sqlstore.Open(filepath.Join(dir, "test.db"))
